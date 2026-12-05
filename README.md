@@ -394,10 +394,29 @@ ISO26262_AI_Agent/
         ├── regression_test.txt
         └── evaluation_results.txt
 ```
+## 9. GitHub 全新 Clone 重現驗證
+
+從 GitHub `assignment-3-development` 分支（Commit `dfe1514`）全新 Clone 至獨立資料夾，在 Windows 11 + WSL2 + Podman 環境完成以下驗收：
+
+| 驗收項目 | 實際結果 |
+| --- | --- |
+| GitHub 全新 Clone | PASS |
+| 分支與 Commit 一致性 | PASS |
+| Podman `--no-cache` 建置 | PASS |
+| 原有追溯性功能（TC-02） | PASS |
+| 新增 Evidence 功能（TC-06） | PASS |
+| 異常處理（TC-11、TC-12） | 2/2 PASS |
+| 原有工具回歸測試 | 17/17 PASS，Exit Code 0 |
+| 自動化評估程式 | 與正式實驗數據一致，Exit Code 0 |
+
+以上八項重現驗收均已通過。其中四組 Agent 代表案例直接使用新建置 Image 內的程式與測試資料，不使用 Volume Mount；自動化評估則使用全新 Clone 取得的程式、Ground Truth 與正式日誌重新計算統計結果。
+
+本次驗證證明指定 GitHub 版本可在同一台 Windows 主機重新建置及執行，但尚未驗證其他作業系統，也未重新執行全部 24 次正式 LLM 比較實驗。
+
 
 ### 限制與期末方向
 
-目前只支援自訂 Excel 結構及單一審查目標／工具呼叫，沒有正式 ISO 26262 條文、實際測試證據驗真、PDF、ASIL 分析、語義一致性或多對多需求矩陣。12 組資料及兩種批次目標較簡單，未進行大規模或多次隨機重跑。模型與部分套件未完全鎖版，跨作業系統及作業三公開版本全新 Clone 驗證尚待完成。
+目前只支援自訂 Excel 結構及單一審查目標／工具呼叫，沒有正式 ISO 26262 條文、實際測試證據驗真、PDF、ASIL 分析、語義一致性或多對多需求矩陣。12 組資料及兩種批次目標較簡單，未進行大規模或多次隨機重跑。模型與部分相依套件未完全鎖版，尚未完成跨作業系統的獨立重現驗證。
 
 期末依時間、合法資料來源及驗收需求，評估 PDF 解析、可引用的 RAG、審查報告輸出與更多 Agent 邊界測試。這些是規劃而非本次已實作功能。
 

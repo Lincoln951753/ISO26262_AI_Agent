@@ -210,6 +210,6 @@ REVIEW_FILE + REVIEW_GOAL
 - 目前為單一目標、單次工具選擇，不支援多工具串接、自主 Planning 或完整 ReAct。
 - Evidence 只表示表格紀錄，不代表測試真實性、有效性或覆蓋充分性；不提供合規認證。
 - 不含正式 ISO 26262 條文、RAG、PDF、ASIL、需求語義與多對多追溯分析。
-- 作業三公開版本全新 Clone、跨平台及更完整邊界測試尚待驗證。
+- 已完成 GitHub 全新 Clone 重現驗證（8/8 PASS），跨平台及更完整的 Agent 邊界測試仍待驗證。
 
 參考：[README.md](README.md)、[agent.py](agent.py)、[traceability_check.py](tools/traceability_check.py)、[evidence_check.py](tools/evidence_check.py)、[Ground Truth](test_data/assignment3_ground_truth.json)、[evaluate.py](evaluate.py)。

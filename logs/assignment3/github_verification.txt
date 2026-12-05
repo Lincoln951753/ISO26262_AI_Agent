@@ -1,0 +1,78 @@
+=== Assignment 3: GitHub Clean Clone Verification ===
+
+Repository: https://github.com/Lincoln951753/ISO26262_AI_Agent
+Branch: assignment-3-development
+Verified Commit: dfe1514
+Verification Directory: ISO26262_AI_Agent_A3_Verification
+
+Environment: Windows 11 + WSL2 + Podman
+LLM: Ollama / qwen3:4b-instruct
+Image Tag: iso26262-agent:assignment3-verify
+Image ID: decd91b317a6efe5d8b9df35e609a82d4e7d012bca88dc83ef6c3b9cd01c63c7
+
+[01] GitHub Clean Clone
+Result: PASS
+
+[02] Branch and Commit Verification
+Commit: dfe1514
+Working Tree: Clean
+Result: PASS
+
+[03] Podman No-cache Build
+Image successfully built and tagged.
+Result: PASS
+
+[04] TC-02: Traceability Check
+Tool: traceability_check
+Status: success
+Issue: FSR_WITHOUT_TSR
+Requirement: FSR-002
+Excel Row: 3
+Next Node: finalize
+Exit Code: 0
+Result: PASS
+
+[05] TC-06: Evidence Check
+Tool: evidence_check
+Status: success
+Issue: TSR_WITHOUT_EVIDENCE
+Requirement: TSR-002
+Sheet: TSR
+Excel Row: 3
+Next Node: finalize
+Exit Code: 0
+Result: PASS
+
+[06] Error Handling
+TC-11: File not found
+TC-12: Missing sheet: Evidence
+Both cases: status=error, Next Node=error, Exit Code=1
+Result: 2/2 PASS
+
+[07] Regression Test
+Ran 17 tests in 0.135s
+OK
+Unit Test Exit Code: 0
+Result: PASS
+
+[08] Automated Evaluation
+Before Task Achievement: 5/12 (41.67%)
+After Task Achievement: 12/12 (100.00%)
+After Tool Selection: 12/12 (100.00%)
+After Precision: 100.00%
+After Recall: 100.00%
+After F1-score: 100.00%
+Before Mean Elapsed: 5.447s
+After Mean Elapsed: 6.405s
+Evaluation Exit Code: 0
+Result: PASS
+
+=== Final Verification Result ===
+8/8 PASS
+
+Scope and Limitations:
+This file summarizes actual terminal outputs from the clean clone verification; it is not a verbatim terminal transcript.
+Four representative Agent cases were rerun without volume mounts.
+The automated evaluation recalculated metrics from the committed experimental logs.
+The verification was performed on the same Windows host.
+Cross-platform verification and a full rerun of all 24 LLM experiments were not performed.
