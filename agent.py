@@ -1,8 +1,7 @@
-"""ISO 26262 SG/FSR/TSR structural traceability review Agent (Assignment 2 MVP).
+"""ISO 26262 structural document review Agent (Assignment 3 Multi-Tool Selection).
 
 Architecture: LLM Tool Calling -> Python Tool -> Observation -> state-based
-Decision -> deterministic final result or error. The Tool checks project-defined
-Excel IDs, not ISO 26262 compliance.
+Decision -> deterministic final result or error. The tools check project-defined Excel records, not ISO 26262 compliance.
 
 Compatible with the existing Containerfile, requirements.txt and
 `tools/traceability_check.py`.
@@ -21,6 +20,7 @@ from langchain_ollama import ChatOllama
 from langgraph.graph import END, START, MessagesState, StateGraph
 
 from tools.traceability_check import traceability_check as run_check
+from tools.evidence_check import evidence_check as run_evidence
 
 
 # The container mounts/copies its project into /app; resolve relative to this
@@ -39,15 +39,10 @@ class ReviewState(MessagesState):
     llm_error: str
     tool_decision: dict[str, Any]
     verified_result: dict[str, Any]
+    selected_tool: str
 
 
-@tool("traceability_check")
-def check_excel(file_path: str) -> str:
-    """Review SG/FSR/TSR references in one Excel file under test_data.
-
-    Args:
-        file_path: A single .xlsx filename, not a directory or absolute path.
-    """
+def _run_excel(file_path: str, checker) -> str:
     if (
         not isinstance(file_path, str)
         or not file_path
@@ -64,21 +59,46 @@ def check_excel(file_path: str) -> str:
         }
     else:
         try:
-            result = run_check(str(DATA_DIR / file_path))
+            result = checker(str(DATA_DIR / file_path))
         except Exception as exc:
             result = {"status": "error", "message": f"Tool execution failed: {exc}"}
     return json.dumps(result, ensure_ascii=False)
 
 
-SYSTEM_PROMPT = """You are an ISO 26262 functional safety document review assistant.
-This project currently checks ONLY structural SG -> FSR -> TSR references in
-project-defined Excel sheets. It does NOT verify ISO 26262 clauses or compliance.
-When asked to review an Excel file:
-- Use the traceability_check tool with exactly the supplied .xlsx filename.
-- Do not claim to have inspected the file without the tool observation.
-- Do not invent standards, requirement IDs, row numbers, findings, or evidence.
-- Tool names, sheet headers (SG / FSR / TSR), and file names are project-specific.
-The program uses deterministic routing and final reporting based on the tool output.
+@tool("traceability_check")
+def check_excel(file_path: str) -> str:
+    """Check SG/FSR/TSR hierarchy, requirement IDs, parent references and missing child links. Not verification evidence.
+
+    Args:
+        file_path: A single .xlsx filename in test_data.
+    """
+    return _run_excel(file_path, run_check)
+
+
+@tool("evidence_check")
+def check_evidence(file_path: str) -> str:
+    """Check TSR verification evidence records: missing evidence, evidence-to-TSR references, test case IDs, missing or FAIL test results.
+
+    Args:
+        file_path: A single .xlsx filename in test_data.
+    """
+    return _run_excel(file_path, run_evidence)
+
+
+TOOLS = {"traceability_check": check_excel, "evidence_check": check_evidence}
+SUMMARY_KEYS = {
+    "traceability_check": ("SG_count", "FSR_count", "TSR_count", "issue_count"),
+    "evidence_check": ("TSR_count", "Evidence_count", "issue_count"),
+}
+
+SYSTEM_PROMPT = """You are a functional safety document review assistant.
+Choose exactly ONE tool according to the user's review goal, not the filename.
+- traceability_check: SG/FSR/TSR hierarchy, duplicate requirement IDs, invalid parent links, missing child requirements.
+- evidence_check: TSR verification evidence, evidence references to TSR, test case IDs, missing test results, FAIL test records.
+If the task concerns verification evidence, select evidence_check even when TSR or references are mentioned.
+Use exactly the supplied .xlsx filename. Do not invent IDs, rows, results or ISO clauses.
+Only project-defined spreadsheet records are checked; no ISO 26262 compliance determination.
+The program validates the tool observation and generates the final answer.
 """
 
 
@@ -88,7 +108,7 @@ model = ChatOllama(
     base_url=OLLAMA_BASE_URL,
     temperature=0,
 )
-model_with_tools = model.bind_tools([check_excel])
+model_with_tools = model.bind_tools(list(TOOLS.values()))
 
 
 def agent_node(state: ReviewState) -> dict[str, Any]:
@@ -124,7 +144,7 @@ def retry_node(state: ReviewState) -> dict[str, Any]:
     """Give the LLM one more opportunity without an infinite loop."""
     return {
         "messages": [HumanMessage(content=(
-            "你尚未呼叫 traceability_check。這是實際 Excel 審查工作，"
+            "你尚未呼叫工具。請依原始審查目標選擇一個適當工具，"
             f"請現在使用工具檢查 {state['requested_file']}，不要先提供結果。"
         ))]
     }
@@ -151,8 +171,8 @@ def tool_node(state: ReviewState) -> dict[str, Any]:
         args = call.get("args")
         try:
             if multiple:
-                result = _tool_error("Exactly one traceability_check Tool Call is required")
-            elif name != "traceability_check":
+                result = _tool_error("Exactly one Tool Call is required")
+            elif not isinstance(name, str) or name not in TOOLS:
                 result = _tool_error(f"Unknown tool: {name}")
             elif not isinstance(args, dict) or not isinstance(args.get("file_path"), str):
                 result = _tool_error("Tool argument file_path must be a string")
@@ -162,11 +182,11 @@ def tool_node(state: ReviewState) -> dict[str, Any]:
                 )
             else:
                 # LangChain @tool accepts a dictionary of validated inputs.
-                result = check_excel.invoke({"file_path": args["file_path"]})
+                result = TOOLS[name].invoke({"file_path": args["file_path"]})
         except Exception as exc:
             result = _tool_error(f"Tool invocation error ({type(exc).__name__}): {exc}")
         replies.append(ToolMessage(content=result, tool_call_id=call_id))
-    return {"messages": replies}
+    return {"messages": replies, "selected_tool": calls[0].get("name", "") if len(calls) == 1 else ""}
 
 
 def latest_tool_observations(state: ReviewState) -> list[dict[str, Any]]:
@@ -185,8 +205,10 @@ def latest_tool_observations(state: ReviewState) -> list[dict[str, Any]]:
     return list(reversed(observations))
 
 
-def _valid_success(value: dict[str, Any]) -> bool:
+def _valid_success(value: dict[str, Any], selected_tool: str) -> bool:
     """Fail closed on malformed or inconsistent success observations."""
+    if selected_tool not in SUMMARY_KEYS:
+        return False
     summary, issues = value.get("summary"), value.get("issues")
     if not isinstance(summary, dict) or not isinstance(issues, list):
         return False
@@ -194,12 +216,14 @@ def _valid_success(value: dict[str, Any]) -> bool:
         if summary.get("issue_count") != len(issues):
             return False
         if any(type(summary.get(key)) is not int or summary[key] < 0
-               for key in ("SG_count", "FSR_count", "TSR_count", "issue_count")):
+               for key in SUMMARY_KEYS[selected_tool]):
             return False
         for issue in issues:
             if not isinstance(issue, dict):
                 return False
             if not isinstance(issue.get("type"), str) or not issue["type"]:
+                return False
+            if selected_tool == "evidence_check" and issue.get("sheet") not in ("TSR", "Evidence"):
                 return False
             if not isinstance(issue.get("requirement"), str):
                 return False
@@ -214,7 +238,7 @@ def decision_node(state: ReviewState) -> dict[str, Any]:
     """Second Agent Decision: inspect actual Observation, not model guesses."""
     observations = latest_tool_observations(state)
     if len(observations) == 1 and observations[0].get("status") == "success" \
-            and _valid_success(observations[0]):
+            and _valid_success(observations[0], state.get("selected_tool", "")):
         return {
             "verified_result": observations[0],
             "tool_decision": {
@@ -252,30 +276,29 @@ def finalize_node(state: ReviewState) -> dict[str, Any]:
     result = state["verified_result"]
     summary = result["summary"]
     issues = result["issues"]
-    lines = [
-        "SG／FSR／TSR 結構化追溯性檢查已完成（工具執行成功）。",
-        f"SG：{summary['SG_count']} 筆；FSR：{summary['FSR_count']} 筆；"
-        f"TSR：{summary['TSR_count']} 筆。",
-    ]
-    if issues:
-        lines.append(f"發現 {len(issues)} 項追溯性問題：")
-        for issue in issues:
-            lines.append(
-                f"- {issue['type']}：{issue['requirement']}（Excel 第 {issue['row']} 列）。"
-            )
+    selected = state["selected_tool"]
+    if selected == "evidence_check":
+        lines = ["TSR 驗證證據紀錄檢查已完成（工具執行成功）。",
+                 f"TSR：{summary['TSR_count']} 筆；Evidence：{summary['Evidence_count']} 筆。"]
     else:
-        lines.append("未發現本工具可檢查的結構化 ID 追溯性問題。")
-    lines.append(
-        "注意：這是模擬 Excel 的結構檢查，並非 ISO 26262 條款或符合性判定。"
-    )
+        lines = ["SG／FSR／TSR 結構化追溯性檢查已完成（工具執行成功）。",
+                 f"SG：{summary['SG_count']} 筆；FSR：{summary['FSR_count']} 筆；TSR：{summary['TSR_count']} 筆。"]
+    if issues:
+        lines.append(f"發現 {len(issues)} 項問題：")
+        for issue in issues:
+            sheet = f"{issue['sheet']} 工作表，" if selected == "evidence_check" else ""
+            lines.append(f"- {issue['type']}：{issue['requirement']}（{sheet}Excel 第 {issue['row']} 列）。")
+    else:
+        lines.append("未發現本工具可檢查的問題。")
+    lines.append("注意：僅檢查模擬 Excel 紀錄，不證明測試實際執行，也不判定 ISO 26262 符合性。")
     return {"messages": [AIMessage(content="\n".join(lines))]}
 
 
 def no_tool_node(state: ReviewState) -> dict[str, Any]:
     return {"messages": [AIMessage(content=(
-        "本次追溯性檢查無法完成：LLM 經有限次嘗試後仍未呼叫 "
-        "traceability_check 工具，沒有取得任何 Excel 檢查結果。\n"
-        "無法判定追溯性或 ISO 26262 符合性。"
+        "本次文件審查無法完成：LLM 經有限次嘗試後仍未呼叫 "
+        "適當工具，沒有取得任何 Excel 檢查結果。\n"
+        "無法判定審查結果或 ISO 26262 符合性。"
     ))]}
 
 
@@ -285,7 +308,7 @@ def error_node(state: ReviewState) -> dict[str, Any]:
         "reason", "Unknown Agent error"
     )
     return {"messages": [AIMessage(content=(
-        "本次追溯性檢查無法完成。\n"
+        "本次文件審查無法完成。\n"
         f"錯誤原因：{reason}\n"
         "請確認檔案、模型服務或工具輸入後重新執行。\n"
         "沒有可靠的檢查結果，不能判定追溯性或 ISO 26262 符合性。"
@@ -322,10 +345,8 @@ graph = builder.compile()
 
 def main() -> None:
     file_name = os.getenv("REVIEW_FILE", "safety_requirements.xlsx")
-    question = (
-        f"請使用工具檢查 {file_name} 的 SG、FSR、TSR 追溯關係，"
-        "列出問題與 Excel 列號；如果檢查無法完成，請回報錯誤。"
-    )
+    goal = os.getenv("REVIEW_GOAL", "檢查 SG、FSR、TSR 的追溯關係。")
+    question = f"檔案：{file_name}。審查目標：{goal} 請列出問題與 Excel 列號；若無法完成請回報錯誤。"
     print("=== User Input ===", flush=True)
     print(question, flush=True)
 
@@ -334,6 +355,7 @@ def main() -> None:
         "requested_file": file_name,
         "llm_attempts": 0,
         "llm_error": "",
+        "selected_tool": "",
     }
     # CLI contract: only a completed, validated Tool review exits with 0.
     # All errors (including intentionally handled Failure Cases) exit nonzero.

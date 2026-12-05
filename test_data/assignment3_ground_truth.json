@@ -1,0 +1,182 @@
+[
+  {
+    "id": "TC-01",
+    "file": "a3_tc01.xlsx",
+    "goal": "檢查 SG、FSR、TSR 的追溯關係。",
+    "expected_tool": "traceability_check",
+    "expected_status": "success",
+    "expected_issues": [],
+    "expected_error_contains": null,
+    "expected_exit_code": 0,
+    "before_supported": true
+  },
+  {
+    "id": "TC-02",
+    "file": "a3_tc02.xlsx",
+    "goal": "找出缺少下層 TSR 的功能安全需求。",
+    "expected_tool": "traceability_check",
+    "expected_status": "success",
+    "expected_issues": [
+      {
+        "type": "FSR_WITHOUT_TSR",
+        "requirement": "FSR-002",
+        "row": 3
+      }
+    ],
+    "expected_error_contains": null,
+    "expected_exit_code": 0,
+    "before_supported": true
+  },
+  {
+    "id": "TC-03",
+    "file": "a3_tc03.xlsx",
+    "goal": "檢查安全需求之間是否有無效的上層引用。",
+    "expected_tool": "traceability_check",
+    "expected_status": "success",
+    "expected_issues": [
+      {
+        "type": "INVALID_SG_REFERENCE",
+        "requirement": "FSR-002",
+        "row": 3
+      }
+    ],
+    "expected_error_contains": null,
+    "expected_exit_code": 0,
+    "before_supported": true
+  },
+  {
+    "id": "TC-04",
+    "file": "a3_tc04.xlsx",
+    "goal": "檢查需求 ID 是否重複及追溯關係是否正常。",
+    "expected_tool": "traceability_check",
+    "expected_status": "success",
+    "expected_issues": [
+      {
+        "type": "DUPLICATE_TSR_ID",
+        "requirement": "TSR-001",
+        "row": 3
+      }
+    ],
+    "expected_error_contains": null,
+    "expected_exit_code": 0,
+    "before_supported": true
+  },
+  {
+    "id": "TC-05",
+    "file": "a3_tc05.xlsx",
+    "goal": "確認 TSR 的驗證證據紀錄是否完整。",
+    "expected_tool": "evidence_check",
+    "expected_status": "success",
+    "expected_issues": [],
+    "expected_error_contains": null,
+    "expected_exit_code": 0,
+    "before_supported": false
+  },
+  {
+    "id": "TC-06",
+    "file": "a3_tc06.xlsx",
+    "goal": "找出沒有對應驗證證據的技術安全需求。",
+    "expected_tool": "evidence_check",
+    "expected_status": "success",
+    "expected_issues": [
+      {
+        "type": "TSR_WITHOUT_EVIDENCE",
+        "requirement": "TSR-002",
+        "row": 3
+      }
+    ],
+    "expected_error_contains": null,
+    "expected_exit_code": 0,
+    "before_supported": false
+  },
+  {
+    "id": "TC-07",
+    "file": "a3_tc07.xlsx",
+    "goal": "檢查驗證證據是否引用不存在的 TSR。",
+    "expected_tool": "evidence_check",
+    "expected_status": "success",
+    "expected_issues": [
+      {
+        "type": "INVALID_TSR_REFERENCE",
+        "requirement": "EV-002",
+        "row": 3
+      }
+    ],
+    "expected_error_contains": null,
+    "expected_exit_code": 0,
+    "before_supported": false
+  },
+  {
+    "id": "TC-08",
+    "file": "a3_tc08.xlsx",
+    "goal": "檢查驗證紀錄有沒有缺少測試案例編號。",
+    "expected_tool": "evidence_check",
+    "expected_status": "success",
+    "expected_issues": [
+      {
+        "type": "MISSING_TEST_CASE",
+        "requirement": "EV-001",
+        "row": 2
+      }
+    ],
+    "expected_error_contains": null,
+    "expected_exit_code": 0,
+    "before_supported": false
+  },
+  {
+    "id": "TC-09",
+    "file": "a3_tc09.xlsx",
+    "goal": "檢查驗證證據中有沒有漏填測試結果。",
+    "expected_tool": "evidence_check",
+    "expected_status": "success",
+    "expected_issues": [
+      {
+        "type": "MISSING_TEST_RESULT",
+        "requirement": "EV-001",
+        "row": 2
+      }
+    ],
+    "expected_error_contains": null,
+    "expected_exit_code": 0,
+    "before_supported": false
+  },
+  {
+    "id": "TC-10",
+    "file": "a3_tc10.xlsx",
+    "goal": "找出驗證紀錄中測試結果為 FAIL 的項目。",
+    "expected_tool": "evidence_check",
+    "expected_status": "success",
+    "expected_issues": [
+      {
+        "type": "FAILED_TEST_RESULT",
+        "requirement": "EV-001",
+        "row": 2
+      }
+    ],
+    "expected_error_contains": null,
+    "expected_exit_code": 0,
+    "before_supported": false
+  },
+  {
+    "id": "TC-11",
+    "file": "a3_tc11.xlsx",
+    "goal": "檢查安全需求追溯關係。",
+    "expected_tool": "traceability_check",
+    "expected_status": "error",
+    "expected_issues": [],
+    "expected_error_contains": "File not found",
+    "expected_exit_code": 1,
+    "before_supported": true
+  },
+  {
+    "id": "TC-12",
+    "file": "a3_tc12.xlsx",
+    "goal": "檢查 TSR 的驗證證據完整性。",
+    "expected_tool": "evidence_check",
+    "expected_status": "error",
+    "expected_issues": [],
+    "expected_error_contains": "Missing sheet: Evidence",
+    "expected_exit_code": 1,
+    "before_supported": false
+  }
+]

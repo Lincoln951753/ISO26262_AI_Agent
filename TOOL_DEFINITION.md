@@ -1,38 +1,32 @@
 # Tool Definition — ISO 26262 Functional Safety Document Review AI Agent
 
-**指定作業二：可執行 Agent + Tool Calling / State-based Decision（MVP）**  
-**核心工具：** `traceability_check`  
-**文件用途：** 作業二正式繳交之 Tool Definition，與 `agent.py`、`tools/traceability_check.py`、`test_tool.py` 及 `README.md` 相互對應。
+**指定作業三：Multi-Tool Selection + State-based Decision**  
+**核心工具：** `traceability_check`（保留）、`evidence_check`（新增）  
+**對應版本：** 作業三開發版本；[作業二規格基準](https://github.com/Lincoln951753/ISO26262_AI_Agent/tree/assignment-2)
 
-> **範圍聲明：** 本工具以專案自訂的模擬 Excel 資料，執行 SG、FSR、TSR **結構化欄位及 ID 追溯關係檢查**。目前**未將 ISO 26262 正式標準文件作為審查依據**，亦未導入標準條款 RAG、需求語義分析或符合性判定。`status=success` 僅表示工具執行成功，不表示資料無缺失或符合 ISO 26262。
+> 專案自訂模擬 Excel 結構檢查，不判定 ISO 26262 符合性，不驗證實際測試是否執行。`status=success` 僅表示完成工具檢查。
 
-## 1. Tool Overview
+## 1. 作業三變更摘要與共用契約
 
-| 項目 | 說明 |
-| --- | --- |
-| Tool Name | `traceability_check` |
-| Purpose | 對 SG → FSR → TSR 進行結構化 ID 追溯、欄位與資料品質檢查 |
-| 核心實作 | `tools/traceability_check.py`：Python、`openpyxl` |
-| Agent Binding | `agent.py` 使用 LangChain `@tool("traceability_check")` 包裝 `check_excel(file_path: str)`，內部呼叫 Python 函式 `traceability_check(file_path)` |
-| Agent Workflow | Qwen3 Tool Calling + LangGraph StateGraph + Observation 驗證 + State-based Decision |
-| 部署方式 | Python Agent 使用 Podman Container；透過 `iso26262-net` 與 Ollama Container 溝通 |
+| 項目 | Before | After |
+| --- | --- | --- |
+| 工具註冊 | `traceability_check` | `traceability_check` + `evidence_check` |
+| 使用者輸入 | `REVIEW_FILE` | `REVIEW_FILE` + `REVIEW_GOAL`（未指定時預設追溯檢查） |
+| Agent wrapper | `check_excel` | `check_excel`、`check_evidence`；共用 `_run_excel` |
+| Tool dispatch | 單工具 | `TOOLS[name].invoke(...)` |
+| 結果驗證 | 固定摘要 | `selected_tool` + `SUMMARY_KEYS` + `_valid_success()` |
 
-LLM **負責選擇是否提出工具呼叫**，並不直接讀取 Excel；真正的檢查由 Python 工具執行。工具檢查結果以 JSON 作為 Observation，供 LangGraph 決定後續流程。
+Agent 只接受單次 Tool Call，工具名稱須已註冊，`file_path` 必須是與 `REVIEW_FILE` 完全相同的字串檔名；不依檔名或 TC 編號選擇工具。模型依任務目標與工具描述選擇，Python 實際執行 Excel 檢查。
 
-## 2. Input Definition
+兩工具均以 LangChain `@tool` 包裝，輸入 `{"file_path":"a3_tc06.xlsx"}`，回傳 JSON 字串；底層 Python 函式回傳 dict。Agent wrapper 限制 `.xlsx` 檔名（不可含路徑分隔符等非法輸入），底層共用 `traceability_check._resolve_input` 限制資料路徑在 `test_data/`。標題位於 Excel 第 1 列，資料從第 2 列起；空白列略過，保留實際列號。
 
-**Tool 參數名稱：** `file_path`  
-**資料型態：** `string`  
-**Agent 呼叫範例：** `{"file_path": "safety_requirements.xlsx"}`
+## 2. Tool A — `traceability_check`（既有工具，未修改）
 
-### 2.1 檔案與路徑限制
+- 實作：`tools/traceability_check.py` / `traceability_check(file_path)`。
+- Agent binding：`@tool("traceability_check")` / `check_excel(file_path: str)`。
+- 用途：SG → FSR → TSR 結構化 ID 追溯與資料品質，不負責 Evidence。
 
-- 從 Agent 呼叫時，只允許提供 `test_data/` 內的 **`.xlsx` 檔名**，例如 `safety_requirements.xlsx`；不可提供目錄、路徑分隔符或其他副檔名。
-- `agent.py` 還會檢查工具呼叫中的 `file_path` 是否與使用者透過 `REVIEW_FILE` 指定的檔名一致，避免模型擅自改換審查檔案。
-- 底層 Python 函式另外支援 `test_data/filename.xlsx` 和解析後仍位於專案 `test_data/` 內的絕對路徑；拒絕目錄跳脫及指向目錄外的符號連結。
-- 目前這是**專案內預先放置測試檔的執行方式**，**尚不支援使用者上傳檔案**。
-
-### 2.2 專案自訂 Excel Schema
+### 2.1 專案自訂 Excel Schema
 
 | 工作表 | 必要欄位 | 用途 |
 | --- | --- | --- |
@@ -44,7 +38,7 @@ LLM **負責選擇是否提出工具呼叫**，並不直接讀取 Excel；真正
 - 每筆 FSR 僅有一個 `SG_ID` 欄位，每筆 TSR 僅有一個 `FSR_ID` 欄位；**尚未支援多對多需求追溯**。
 - 上述欄位名稱與資料格式由本專案自行定義，**不是 ISO 26262 規定的固定 Excel 格式**。
 
-## 3. Processing Logic
+### 2.2 Processing Logic
 
 工具依序執行：
 
@@ -56,7 +50,7 @@ LLM **負責選擇是否提出工具呼叫**，並不直接讀取 Excel；真正
 6. **檢查追溯缺漏**：確認唯一可識別的 SG 是否被 FSR 引用、FSR 是否被 TSR 引用。為避免重複 ID 造成誤判，**「有沒有子需求引用」與「子需求 ID 本身是否有效」分開判斷**。
 7. **回傳 Observation**：產生結構化 JSON 結果，由 Agent 進行下一階段狀態決策。
 
-### 3.1 Issue 類型
+### 2.3 Issue 類型
 
 | Issue Type | 意義 |
 | --- | --- |
@@ -74,11 +68,11 @@ LLM **負責選擇是否提出工具呼叫**，並不直接讀取 Excel；真正
 
 > **注意：** 以上 Issue 屬於模擬資料的結構與追溯問題，不是「違反 ISO 26262 條款」的判定。完全空白列會被略過，不視為 `MISSING_ID`。
 
-## 4. Output Definition
+### 2.4 Output Definition
 
-### 4.1 成功執行（可能仍包含 Issue）
+#### 成功： 成功執行（可能仍包含 Issue）
 
-以 `test_data/safety_requirements.xlsx` 的 TC-01 為例：
+以 `test_data/safety_requirements.xlsx` 的作業二 TC-01 為例：
 
 ```json
 {
@@ -102,7 +96,7 @@ LLM **負責選擇是否提出工具呼叫**，並不直接讀取 Excel；真正
 
 `summary` 為各工作表的有效資料列筆數與 Issue 數量；`issues` 包含 `type`、`requirement`、`row`、`message`。`issue_count = 0` 表示**沒有發現本工具規則所涵蓋的結構問題**，並不表示符合 ISO 26262。
 
-### 4.2 工具執行失敗
+#### 失敗： 工具執行失敗
 
 例如 FSR 工作表缺少 `SG_ID` 必要欄位：
 
@@ -115,94 +109,107 @@ LLM **負責選擇是否提出工具呼叫**，並不直接讀取 Excel；真正
 
 `status=error` 表示**本次工具檢查無法完成**，不可依此產生追溯性完整或不完整的審查結論。
 
-## 5. Error Handling
+## 3. Tool B — `evidence_check`（作業三新增）
 
-| 類型 | 發生情境 | 回報與處理 |
+| 欄位 | 規格 |
+| --- | --- |
+| Tool Name | `evidence_check` |
+| Purpose | 檢查 TSR 驗證證據紀錄的連結、測試案例與測試結果 |
+| Implementation | `tools/evidence_check.py` / `evidence_check(file_path)` |
+| Agent Binding | `@tool("evidence_check")` / `check_evidence(file_path: str)` |
+| Input | `file_path: string`（單一 `.xlsx` 檔名） |
+| Success summary | `TSR_count`, `Evidence_count`, `issue_count` |
+| Issue fields | `type`, `sheet`, `requirement`, `row`, `message` |
+| Error | `{"status":"error","message":"..."}` |
+
+### 3.1 Excel Schema
+
+| Sheet | 必要欄位 | 意義 |
 | --- | --- | --- |
-| Invalid File Path | 非 `.xlsx`、路徑跳脫、非允許位置 | `status=error`，拒絕輸入 |
-| File Not Found | 指定檔案不存在 | `status=error`，回報 `File not found` |
-| Missing Sheet | 缺少 SG、FSR 或 TSR 工作表 | `status=error`，指出工作表名稱 |
-| Empty Sheet | 工作表缺少標題列（完全空白） | `status=error`，回報 `Empty sheet` |
-| Missing Required Column | 缺少必要欄位 | `status=error`，指出工作表與缺少欄名 |
-| Duplicate Required Column | 必要欄位名稱在標題列重複 | `status=error`，指出重複欄位 |
-| No Requirement Data | 三張工作表均沒有需求資料 | `status=error`，不輸出追溯結論 |
-| Excel Parsing Error | `.xlsx` 損毀或無法解析 | `status=error`，回報解析異常 |
-| Invalid Tool Call | 工具名稱、呼叫次數、參數或檔名不符合 Agent 規則 | Agent 拒絕呼叫並產生 Tool Error Observation |
-| Invalid Observation | JSON 無法解析、結果缺欄或資料不一致 | Agent 導向 `error_node`，不產生成功報告 |
-| No Tool Call | LLM 未呼叫必要工具 | 最多額外重試一次；仍未呼叫則回報未完成 |
-| LLM Service Error | Ollama API 連線失敗或模型異常 | Agent 捕捉異常並輸出固定錯誤訊息 |
+| `TSR` | `ID` | 技術安全需求 ID；此工具不檢查 FSR_ID 或 Description |
+| `Evidence` | `ID`, `TSR_ID`, `Test_Case`, `Result` | 證據紀錄 ID、需求引用、測試案例 ID、記錄結果 |
 
-**Agent 程序 Exit Code：**
+`Result` 去除前後空白後轉大寫，接受 PASS 或 FAIL；FAIL 是一項審查缺失，不是工具執行錯誤。空的 Evidence 資料列集合（仍具備合法表頭）可用來檢查 TSR 無連結紀錄；若無 TSR 資料則回報錯誤。
 
-- `0`：Agent 已收到並驗證成功的 Tool Observation；**即使發現 Issue，仍視為程式正常完成檢查**。
-- `1`：Tool 檢查失敗、LLM 服務異常、未取得有效 Observation 或其他 Agent 執行錯誤。
+### 3.2 Processing Logic
 
-`error_node` 的文字由 Python 規則產生，避免 LLM 在沒有可靠檢查結果時虛構需求 ID、Excel 列號或合規結論。
+1. 使用共用路徑限制，檢查檔案存在，以 `openpyxl.load_workbook(..., read_only=True, data_only=True)` 載入。
+2. 驗證 TSR 與 Evidence 工作表、必要表頭及重複表頭；略過完全空白列，保留 `_row`。
+3. 計算 TSR ID 出現次數，識別空白與重複 TSR ID。
+4. 逐筆 Evidence 檢查 ID、TSR_ID 引用、Test_Case 和 Result；只有唯一有效 TSR 引用才列入 `referenced`。
+5. 對唯一可識別且不在 `referenced` 的 TSR 回報 `TSR_WITHOUT_EVIDENCE`。
+6. 回傳 summary 及 issues，關閉 workbook；捕捉解析錯誤並回傳 error。
 
-## 6. Agent Workflow
+「具有連結紀錄」不等於「紀錄內容完整且測試通過」：有效 TSR 引用即計為連結，Test_Case 空白或 Result FAIL 另列缺失，避免混淆兩種問題。
 
-**實際使用的架構是 Tool Calling + State-based Decision，而不是完整 ReAct 或多工具自主 Planning。**
+### 3.3 Issue 類型與驗證狀態
+
+| Issue Type | 意義 | 本次指定案例 |
+| --- | --- | --- |
+| `TSR_WITHOUT_EVIDENCE` | 唯一 TSR 無有效連結紀錄 | TC-06 |
+| `INVALID_TSR_REFERENCE` | Evidence 的 TSR_ID 空白或不存在 | TC-07（無效引用） |
+| `MISSING_TEST_CASE` | Test_Case 空白 | TC-08 |
+| `MISSING_TEST_RESULT` | Result 空白 | TC-09 |
+| `FAILED_TEST_RESULT` | Result 記錄 FAIL | TC-10 |
+| `MISSING_TSR_ID` | TSR ID 空白 | 已實作，未獨立驗證 |
+| `DUPLICATE_TSR_ID` | TSR ID 重複 | 已實作，未獨立驗證 |
+| `MISSING_EVIDENCE_ID` | Evidence ID 空白 | 已實作，未獨立驗證 |
+| `DUPLICATE_EVIDENCE_ID` | Evidence ID 重複 | 已實作，未獨立驗證 |
+| `AMBIGUOUS_TSR_REFERENCE` | 引用重複 TSR ID | 已實作，未獨立驗證 |
+| `INVALID_TEST_RESULT` | 非空白、非 PASS/FAIL | 已實作，未獨立驗證 |
+
+另有 TC-05 正常案例與 TC-12 缺工作表案例。`requirement` 在 Evidence 工作表問題中實際為 Evidence ID；缺 ID 時使用含列號的替代文字，不是虛構需求 ID。
+
+### 3.4 實際 Observation：TC-06
+
+```json
+{"status":"success","summary":{"TSR_count":2,"Evidence_count":1,"issue_count":1},"issues":[{"type":"TSR_WITHOUT_EVIDENCE","sheet":"TSR","requirement":"TSR-002","row":3,"message":"TSR has no linked evidence record"}]}
+```
+
+TC-12 實際錯誤：
+
+```json
+{"status":"error","message":"Missing sheet: Evidence"}
+```
+
+## 4. Error Handling 與 Agent Workflow
+
+| 防護層 | 處置 |
+| --- | --- |
+| 檔案與 workbook | 非允許位置、副檔名、缺檔、缺工作表、缺欄位、重複必要表頭、無必要資料、解析錯誤：回傳 error |
+| Tool Call | 非單一呼叫、未知工具、file_path 非字串或不同於指定檔名：拒絕並回傳 Tool Error |
+| Observation | 必須是單一成功 Observation；summary/ issues 型態正確，issue_count 一致，必要計數為非負整數，Issue type 非空、requirement 為字串、row 為至少 2 的整數；Evidence sheet 須為 TSR 或 Evidence |
+| LLM 未呼叫 | 最多額外重試一次，仍無呼叫則 no_tool |
+| LLM 服務失敗 | 捕捉例外並走 error |
 
 ```text
-User Input（REVIEW_FILE 指定 Excel）
-  ↓
-agent_node：Qwen3 判斷並提出 traceability_check Tool Call
-  ├─ 無 Tool Call → retry_node（最多再試一次）→ 仍未呼叫則 no_tool_node
-  └─ LLM Service Error → error_node
-  ↓
-tool_node：核對 Tool 名稱、參數、指定檔名，執行 Python Tool
-  ↓
-Observation：ToolMessage（JSON）
-  ↓
-decision_node：檢查 status 與 Observation 結構
-  ├─ success 且結果有效 → finalize_node（依 Observation 產生固定格式結果）
-  └─ error / 不合法 Observation → error_node（固定錯誤回覆）
-  ↓
-Final Answer / Exit Code
+REVIEW_FILE + REVIEW_GOAL
+  → agent_node (Qwen3 選一工具)
+  → tool_node (驗證參數與動態派送)
+  → Observation (JSON)
+  → decision_node (依 selected_tool 驗證)
+  → finalize / error
 ```
 
-**Final Answer 產生方式：** LLM 負責起始的 Tool Calling 決策，Python Tool 負責 Excel 檢查；`decision_node` 驗證 Observation 後，由 `finalize_node` 依有效工具結果組成最終回答，不由 LLM 自行推測問題內容。TC-01 提供完整的 `User Input → Agent Decision → Tool Call → Observation → Agent Decision → Final Answer` 實測紀錄。
+成功分支由 `finalize_node()` 依驗證結果組成文字；錯誤分支明確回報無法完成。Exit 0 表示成功檢查（可有 Issue）；Exit 1 表示檢查未完成。無法取得可靠結果不得宣稱合規。
 
-## 7. Testing & Evidence
+## 5. Testing & Evidence
 
-### 7.1 Agent 端到端測試（Windows + WSL2 + Podman + Ollama）
+| 類型 | 結果 | 證據 |
+| --- | --- | --- |
+| Before / After 共同追溯任務 | 各 5/5 PASS | `logs/assignment3/before/`、`after/` |
+| 新增 Evidence 工具直接測試 | 7/7 符合預期（含缺工作表） | 本機直接呼叫測試；本次正式保留的 Agent 日誌另見下列 |
+| After 多工具端到端測試 | 12/12 PASS，工具選擇 12/12 | [after](logs/assignment3/after/) |
+| 原工具單元測試 | 17/17 PASS | [regression_test.txt](logs/assignment3/regression_test.txt) |
+| 自動化評估 | Before 5/12、After 12/12 | [evaluation_results.txt](logs/assignment3/evaluation_results.txt) |
 
-| ID | 測試情境 | 預期結果 | 實際紀錄 |
-| --- | --- | --- | --- |
-| `TC-01` | 模擬 Excel 中 `FSR-002` 無對應 TSR | Observation `success`、Issue 為 `FSR_WITHOUT_TSR`、第 3 列、Exit Code `0` | **PASS**：`logs/tc01_trace.txt` |
-| `FC-01` | Excel 檔案不存在 | `File not found`、走 `error_node`、Exit Code `1` | **PASS**：`logs/fc01_trace.txt` |
-| `FC-02` | FSR 工作表缺少 `SG_ID` 欄位 | `FSR missing columns: ['SG_ID']`、Exit Code `1` | **PASS**：`logs/fc02_trace.txt` |
-| `FC-03` | Ollama 使用無效 Port（`19999`） | `ConnectError`、明確回報服務失敗、Exit Code `1` | **PASS**：`logs/fc03_trace.txt` |
+上述結果依實際本機測試；新增工具其餘規則及 Agent 特殊邊界分支未逐一測試。評估程式比對 type、requirement、row 而非 sheet；工作表與最終文字由人工核對。原作業二測試及歷史規格可由 `assignment-2` 查閱。
 
-`FC-03` 在 LLM 呼叫階段就失敗，因此不會產生 Tool Call / Observation；完整 Tool Calling Trace 以 `TC-01` 為準。
+## 6. Limitations & Future Work
 
-### 7.2 Python Tool 單元測試（17 組）
+- 目前為單一目標、單次工具選擇，不支援多工具串接、自主 Planning 或完整 ReAct。
+- Evidence 只表示表格紀錄，不代表測試真實性、有效性或覆蓋充分性；不提供合規認證。
+- 不含正式 ISO 26262 條文、RAG、PDF、ASIL、需求語義與多對多追溯分析。
+- 作業三公開版本全新 Clone、跨平台及更完整邊界測試尚待驗證。
 
-`test_tool.py` 使用 `unittest` 與暫存 Excel，覆蓋：正確追溯、FSR/SG 缺漏、無效引用、重複 ID、引用歧義、空白欄位、空白資料列、無需求資料、缺工作表、缺必要欄位、重複表頭、檔案不存在、非法路徑、錯誤副檔名、損毀 Excel。
-
-在專案根目錄完成 Podman Build 後執行：
-
-```powershell
-podman build -t iso26262-agent:dev -f Containerfile .
-podman run --rm --entrypoint python iso26262-agent:dev test_tool.py
-Write-Host "Exit Code: $LASTEXITCODE"
-```
-
-**已提供的實測結果：** `Ran 17 tests`、`OK`、`Exit Code: 0`；保存於 `logs/tool_unittest_trace.txt`。
-
-上述 17 組為**Python Tool 單元測試**，**不是 17 組含 LLM 的端到端 Agent 測試**。另曾手動在臨時容器驗證重複 FSR、空白欄位、無效引用與完全正確追溯關係；正式可重複測試則以 `test_tool.py` 為準。
-
-### 7.3 尚待驗證項目
-
-- 從 GitHub `main` **全新 Clone → Podman Build → Run → Test**，確認公開 Repository 可獨立重現；目前尚無本次提交版本的完整重現測試紀錄。
-- 在其他作業系統／獨立 Podman 平台進行重現驗證；目前只確認 Windows + WSL2 + Podman。
-- 「LLM 連續未呼叫 Tool」、「不合法 Observation」等 Agent 邊界分支，尚未提供獨立端到端實測證據。
-
-## 8. Limitations & Future Work
-
-- 只支援**專案自訂 `.xlsx` 格式**與 SG／FSR／TSR 的結構化欄位、單一上層 ID 追溯。
-- 目前未使用 ISO 26262 正式標準條文作為檢索或審查依據，**尚無 RAG**；也不會聲稱通過 ISO 26262 合規或認證。
-- 尚未解析 HARA／FSC／TSC PDF、檢查需求語義一致性、ASIL 分配合理性、設計／驗證證據或產生正式 Gap Analysis Report。
-- 本次作業聚焦可執行 Agent、真實 Tool、Error Handling、完整 Trace 與容器測試；上述進階能力列為後續開發方向。
-
-參考：專案 [`README.md`](README.md)、[`agent.py`](agent.py)、[`tools/traceability_check.py`](tools/traceability_check.py)、[`test_tool.py`](test_tool.py) 與 `logs/`。正式繳交前，應確保文件中的「已測試」描述與提交的程式碼及測試證據屬於同一版本。
+參考：[README.md](README.md)、[agent.py](agent.py)、[traceability_check.py](tools/traceability_check.py)、[evidence_check.py](tools/evidence_check.py)、[Ground Truth](test_data/assignment3_ground_truth.json)、[evaluate.py](evaluate.py)。

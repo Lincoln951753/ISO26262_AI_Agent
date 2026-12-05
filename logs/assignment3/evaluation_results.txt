@@ -1,0 +1,45 @@
+=== BEFORE ===
+TC-01 | traceability_check | PASS | 4.856s
+TC-02 | traceability_check | PASS | 5.575s
+TC-03 | traceability_check | PASS | 5.666s
+TC-04 | traceability_check | PASS | 5.411s
+TC-05 | traceability_check | UNSUPPORTED | 5.265s
+TC-06 | traceability_check | UNSUPPORTED | 5.575s
+TC-07 | traceability_check | UNSUPPORTED | 5.544s
+TC-08 | traceability_check | UNSUPPORTED | 5.681s
+TC-09 | traceability_check | UNSUPPORTED | 5.587s
+TC-10 | traceability_check | UNSUPPORTED | 5.600s
+TC-11 | traceability_check | PASS | 5.309s
+TC-12 | traceability_check | UNSUPPORTED | 5.297s
+Task achievement: 5/12 (41.67%)
+Original tasks: 5/5
+Evidence tasks: 0/7
+Multi-tool selection: N/A (fixed single-tool input)
+Expected error handling: 1/2
+TP=3, FP=0, FN=5 | Precision=100.00%, Recall=37.50%, F1=54.55%
+Mean elapsed: 5.447s | Total: 65.366s
+
+=== AFTER ===
+TC-01 | traceability_check | PASS | 6.780s
+TC-02 | traceability_check | PASS | 7.920s
+TC-03 | traceability_check | PASS | 7.142s
+TC-04 | traceability_check | PASS | 6.237s
+TC-05 | evidence_check | PASS | 6.099s
+TC-06 | evidence_check | PASS | 6.017s
+TC-07 | evidence_check | PASS | 6.258s
+TC-08 | evidence_check | PASS | 5.966s
+TC-09 | evidence_check | PASS | 6.195s
+TC-10 | evidence_check | PASS | 6.039s
+TC-11 | traceability_check | PASS | 5.946s
+TC-12 | evidence_check | PASS | 6.260s
+Task achievement: 12/12 (100.00%)
+Original tasks: 5/5
+Evidence tasks: 7/7
+Tool selection: 12/12 (100.00%)
+Expected error handling: 2/2
+TP=8, FP=0, FN=0 | Precision=100.00%, Recall=100.00%, F1=100.00%
+Mean elapsed: 6.405s | Total: 76.859s
+
+Mean difference: +0.958s (+17.58%)
+Scope: shared dataset, different input interfaces; coverage comparison, not isolated causal tool-selection experiment.
+Finding metrics exclude expected error cases and include unsupported target findings as FN.
