@@ -4,9 +4,8 @@
 **改善主題：Multi-Tool Selection（多工具選擇）**  
 **核心技術：** Python、LangGraph、LangChain、Qwen3、Ollama、openpyxl、Podman  
 **專案版本：** [GitHub Repository](https://github.com/Lincoln951753/ISO26262_AI_Agent) ｜ [作業二 Baseline](https://github.com/Lincoln951753/ISO26262_AI_Agent/tree/assignment-2)（`565fa66`）  
-**實驗日期：** 2026-12-05
 
-## 0. 作業三做了哪些改變？（快速驗收）
+## 0. 作業三做了哪些改變？
 
 作業二只能執行 SG → FSR → TSR 需求追溯性檢查。本次我選擇改善 **LLM 依自然語言任務選擇工具的能力**，保留既有追溯工具，新增 TSR 驗證證據紀錄檢查工具，讓同一個 Agent 可以處理兩類審查任務。規則化資料檢查仍由 Python 負責，不交由 LLM 猜測。
 
@@ -32,7 +31,7 @@
 | Recall / F1-score | 37.50% / 54.55% | 100% / 100% |
 | 平均執行時間 | 5.447 s | 6.405 s |
 
-**主要驗收入口：** [完整自動化評估](logs/assignment3/evaluation_results.txt) ｜ [代表案例 TC-06](logs/assignment3/after/a3_tc06.txt) ｜ [17 組回歸測試](logs/assignment3/regression_test.txt) ｜ [工具規格](TOOL_DEFINITION.md) ｜ [AI 協作與本人實作](#7-ai-輔助開發本人實作與技術理解)
+**主要驗收入口：** [完整自動化評估](logs/assignment3/evaluation_results.txt) ｜ [代表案例 TC-06](logs/assignment3/after/a3_tc06.txt) ｜ [17 組回歸測試](logs/assignment3/regression_test.txt) ｜ [工具規格](TOOL_DEFINITION.md)
 
 > 本專案只檢查自訂模擬 Excel 紀錄，不代表實際測試已執行、功能安全已達成或符合 ISO 26262。尚無正式標準條文 RAG、PDF 解析、ASIL 或需求語義判斷。
 
@@ -320,7 +319,7 @@ Elapsed Seconds: 6.017
 
 ### 7.1 開發分工與使用原則
 
-依老師上課口頭說明，允許生成式 AI 輔助架構規劃、程式撰寫、除錯、理解技術與整理文件，但學生必須理解專案、實際參與、能自行操作與驗證，並對成果負責。本次實際使用 ChatGPT 作為開發及學習輔助；專案運行時使用的本地模型則是 Qwen3，兩者角色不同。
+依老師上課口頭說明，允許生成式 AI 輔助架構規劃、程式撰寫、除錯、理解技術與整理文件，但學生必須理解專案、實際參與、能自行操作與驗證，並對成果負責。本次實際使用 ChatGPT 作為開發及學習輔助。
 
 我採取的方式是先與 AI 討論改善方向、確認需求與驗收標準，再請 AI 依照確認的規格草擬或修改程式。我在自己的 Windows 主機中放置檔案、執行指令、建置容器、取得實際日誌，再與 AI 核對結果及分析問題。**程式碼有 AI 協助產生，並非全部由本人從零手寫；但技術取捨、操作、測試與成果確認是我參與的工作。** 我不將 AI 預測的結果當作實測，也不以生成文件取代理解程式。
 
@@ -334,7 +333,6 @@ Elapsed Seconds: 6.017
 | 整合與觀察 | 保留追溯工具、錯誤處理及可追蹤的 Observation；避免 LLM 自行編造結果 | 建議工具註冊、動態派送及工具專屬結果驗證 | 無快取建置新版 Image，執行 TC-06，核對 Tool Call、JSON、下一節點及 Exit Code |
 | 實驗與除錯 | 要求使用相同資料集與真實執行紀錄比較，逐步確認結果 | 協助產生模擬資料與 Ground Truth、批次指令，分析日誌編碼問題 | 實際執行兩輪各 12 組案例；發現 PowerShell 重導向中文亂碼後，採用 UTF-8 設定與 cmd 重導向重新保存 Before |
 | 結果驗證 | 必須保留既有功能，不能只看 Exit Code 判定成功 | 草擬 `evaluate.py`、協助核對缺失及量化指標 | 執行 17 組原工具單元測試、執行自動化評估、取得完整 PASS 與統計輸出 |
-| 文件整理 | README 最前面明確交代改了什麼、為什麼改、如何驗證；清楚揭露 AI 協助 | 協助整理 README、工具規格及實驗結論 | 提供原始文件、老師規範及本機真實輸出，核對後作為繳交依據 |
 
 我的協作方式是逐步確認，而不是一次要求 AI 產生整個專案後直接提交。遇到不清楚的結果，先提供終端機實際輸出，再確認下一步，不把尚未執行的測試寫成 PASS。
 
@@ -358,7 +356,7 @@ Elapsed Seconds: 6.017
 - **UTF-8 日誌：** 第一次 Before 批次使用 PowerShell 重導向時出現中文亂碼，但 JSON 仍可讀。改用 `PYTHONIOENCODING=utf-8` 與 cmd 重導向後重新執行，保留正式 UTF-8 日誌，避免混用兩次量測。
 - **容器服務：** 啟動 Ollama 後首次查詢模型清單未成功；再次查詢確認 `qwen3:4b-instruct` 已可使用才繼續實驗。這提醒我容器啟動與服務就緒不一定同步。
 - **實驗判定：** Exit Code 正確不代表工具選對或缺失找對，因此再檢查 Observation 與 Ground Truth，並以自動化評估保存結果。
-- **開發學習：** 我需要能從 User Input 一路解釋到 Tool Call、Observation、LangGraph 分流與最終回覆，並理解模型選擇與確定性程式規則的分工。AI 提供程式與解釋，不取代我對結果的驗證責任。
+- **開發學習：** 我需要能從 User Input 一路解釋到 Tool Call、Observation、LangGraph 分流與最終回覆，並理解模型選擇與確定性程式規則的分工。
 
 ## 8. Repository 結構與限制
 
