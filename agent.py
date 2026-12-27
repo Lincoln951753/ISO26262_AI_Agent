@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +43,8 @@ class ReviewState(MessagesState):
 
     requested_file: str
     review_goal: str
+    review_sub_query_1: str
+    review_sub_query_2: str
     llm_attempts: int
     llm_error: str
     tool_decision: dict[str, Any]
@@ -176,6 +180,84 @@ def _tool_error(message: str) -> str:
     return json.dumps({"status": "error", "message": message}, ensure_ascii=False)
 
 
+def bind_standard_lookup_arguments(
+    args: dict[str, Any],
+    review_goal: str,
+    user_sub_queries: list[str] | None = None,
+) -> dict[str, Any]:
+    """Bind part scope and optional user-provided sub-queries to the user input.
+
+    Recognized forms include ISO 26262-3:2018, Part 3, 第3部分 and 第三部分.
+    Multiple explicitly labelled parts cannot be constrained by this tool's
+    single-part filter, so reject the ambiguity instead of narrowing silently.
+    The original query is preserved exactly; Unicode normalization is for
+    parsing the part identifier only.
+    """
+    goal_for_parsing = unicodedata.normalize("NFKC", review_goal)
+    explicit_parts: set[int] = set()
+
+    # ISO 26262-3:2018, ISO-26262-3-2018. The 4-digit edition alone
+    # (ISO 26262-2018) is deliberately not interpreted as a part number.
+    for match in re.finditer(
+        r"(?<![A-Za-z0-9_])ISO\s*[- ]?\s*26262\s*[-–—]\s*(\d{1,2})(?!\d)",
+        goal_for_parsing, re.IGNORECASE,
+    ):
+        explicit_parts.add(int(match.group(1)))
+
+    # Part 3, ISO 26262 Part 3, Parts 3 and 4, Part 3、4.
+    for match in re.finditer(
+        r"(?<![A-Za-z0-9_])Parts?\s*[-:]?\s*(\d+(?:\s*(?:,|、|和|與|及|and|&|/)\s*\d+)*)"
+        r"(?![0-9A-Za-z]|\.\d)",
+        goal_for_parsing, re.IGNORECASE,
+    ):
+        explicit_parts.update(int(number) for number in re.findall(r"\d+", match.group(1)))
+
+    chinese_numbers = {
+        "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6,
+        "七": 7, "八": 8, "九": 9, "十": 10, "十一": 11, "十二": 12,
+    }
+    for match in re.finditer(
+        r"第\s*(\d+|十二|十一|十|[一二三四五六七八九])\s*(?:部分|分冊)",
+        goal_for_parsing,
+    ):
+        number = match.group(1)
+        explicit_parts.add(chinese_numbers[number] if number in chinese_numbers else int(number))
+
+    if len(explicit_parts) > 1:
+        raise ValueError(
+            "Multiple ISO parts explicitly referenced; "
+            "the current lookup supports one explicit part filter. "
+            "Please query each part separately."
+        )
+
+    bound = {"query": review_goal}
+    if user_sub_queries is not None:
+        if (
+            not isinstance(user_sub_queries, list)
+            or len(user_sub_queries) != 2
+            or any(not isinstance(q, str) or not q.strip() for q in user_sub_queries)
+        ):
+            raise ValueError(
+                "Provide both REVIEW_SUB_QUERY_1 and REVIEW_SUB_QUERY_2 "
+                "as non-empty questions, or omit both."
+            )
+        normalized = [
+            " ".join(unicodedata.normalize("NFKC", q).split()).casefold()
+            for q in user_sub_queries
+        ]
+        if normalized[0] == normalized[1]:
+            raise ValueError("User-supplied sub-queries must be distinct")
+        # The explicit user input takes priority over model-generated arguments.
+        bound["sub_queries"] = [q.strip() for q in user_sub_queries]
+    elif "sub_queries" in args:
+        bound["sub_queries"] = args["sub_queries"]
+    if explicit_parts:
+        # Keep explicit unsupported parts as integers; the lookup/manifest
+        # validation must reject them. Do not replace them with indexed parts.
+        bound["part"] = next(iter(explicit_parts))
+    return bound
+
+
 def tool_node(state: ReviewState) -> dict[str, Any]:
     """Execute only the requested Tool, and never silently change its filename."""
     calls = getattr(state["messages"][-1], "tool_calls", None) or []
@@ -211,7 +293,15 @@ def tool_node(state: ReviewState) -> dict[str, Any]:
                     # The model selects the tool and optional sub-queries.
                     # The original user goal is authoritative; never search
                     # using a copied wrapper prompt or a model-altered query.
-                    bound_tool_arguments = {**args, "query": state["review_goal"]}
+                    supplied_sub_queries = [
+                        state.get("review_sub_query_1", ""),
+                        state.get("review_sub_query_2", ""),
+                    ]
+                    bound_tool_arguments = bind_standard_lookup_arguments(
+                        args,
+                        state["review_goal"],
+                        supplied_sub_queries if any(supplied_sub_queries) else None,
+                    )
                     result = TOOLS[name].invoke(bound_tool_arguments)
             elif not isinstance(args.get("file_path"), str):
                 result = _tool_error("Tool argument file_path must be a string")
@@ -478,6 +568,8 @@ graph = builder.compile()
 def main() -> None:
     file_name = os.getenv("REVIEW_FILE", "safety_requirements.xlsx")
     goal = os.getenv("REVIEW_GOAL", "檢查 SG、FSR、TSR 的追溯關係。")
+    sub_query_1 = os.getenv("REVIEW_SUB_QUERY_1", "")
+    sub_query_2 = os.getenv("REVIEW_SUB_QUERY_2", "")
     if file_name:
         question = f"檔案：{file_name}。審查目標：{goal} 請列出問題與 Excel 列號；若無法完成請回報錯誤。"
     else:
@@ -489,6 +581,8 @@ def main() -> None:
         "messages": [HumanMessage(content=question)],
         "requested_file": file_name,
         "review_goal": goal,
+        "review_sub_query_1": sub_query_1,
+        "review_sub_query_2": sub_query_2,
         "llm_attempts": 0,
         "llm_error": "",
         "selected_tool": "",
@@ -522,6 +616,19 @@ def main() -> None:
                     if update.get("bound_tool_arguments"):
                         print("\n=== Bound Tool Arguments ===")
                         print("Query Source: REVIEW_GOAL")
+                        print(
+                            "Part Source:",
+                            "REVIEW_GOAL" if "part" in update["bound_tool_arguments"]
+                            else "none (no explicit recognized part)",
+                        )
+                        if update["bound_tool_arguments"].get("sub_queries"):
+                            sub_query_source = (
+                                "REVIEW_SUB_QUERY_1/REVIEW_SUB_QUERY_2"
+                                if sub_query_1 or sub_query_2 else "LLM"
+                            )
+                        else:
+                            sub_query_source = "none"
+                        print("Sub-query Source:", sub_query_source)
                         print("Arguments:", update["bound_tool_arguments"], flush=True)
                     for message in update.get("messages", []):
                         print("\n=== Observation ===")

@@ -1,423 +1,412 @@
 # ISO 26262 功能安全文件審查 AI Agent
 
-**AI Agent 課程｜指定作業三：Agent 技術改善與實驗比較**  
-**改善主題：Multi-Tool Selection（多工具選擇）**  
-**核心技術：** Python、LangGraph、LangChain、Qwen3、Ollama、openpyxl、Podman  
-**專案版本：** [GitHub Repository](https://github.com/Lincoln951753/ISO26262_AI_Agent) ｜ [作業二 Baseline](https://github.com/Lincoln951753/ISO26262_AI_Agent/tree/assignment-2)（`565fa66`）  
+**AI Agent 課程｜指定作業四暨期末專案**
+開發者：711582310 謝仁傑
+候選版本：Assignment 4 RC1｜2026-12-27
 
-## 0. 作業三做了哪些改變？
+本專案以本地大型語言模型（LLM）辨識審查意圖，使用 Python 工具對結構化 Excel 紀錄執行規則檢查，並透過檢索增強生成（RAG）提供可追溯至 ISO 26262:2018 Part 3、Part 4 的參考解說。所有 Agent 執行、PDF 解析、知識庫建置與評估均在 Podman 容器內進行；主機僅負責操作指令及保存資料。
 
-作業二只能執行 SG → FSR → TSR 需求追溯性檢查。本次我選擇改善 **LLM 依自然語言任務選擇工具的能力**，保留既有追溯工具，新增 TSR 驗證證據紀錄檢查工具，讓同一個 Agent 可以處理兩類審查任務。規則化資料檢查仍由 Python 負責，不交由 LLM 猜測。
+> 本系統為工程師的輔助審查工具，不是 ISO 26262 合規認證工具。Excel 檢查不能證明測試真實執行；RAG 引用識別碼正確不代表內容、條文解釋或符合性正確。
 
-| 改善項目 | Before（作業二） | After（作業三） | 修改位置 |
-| --- | --- | --- | --- |
-| 使用者輸入 | `REVIEW_FILE`；固定追溯性目標 | 新增 `REVIEW_GOAL` 自然語言目標；未指定時維持追溯性預設 | `agent.py` / `main()` |
-| Tool Calling | 單一工具 | Qwen3 綁定兩個工具，依目標選擇其一 | `agent.py` / `SYSTEM_PROMPT`、`TOOLS`、`bind_tools` |
-| 工具執行 | 固定追溯檢查 | 驗證工具名稱與檔名後依 Tool Call 動態派送 | `tool_node()` |
-| 審查能力 | SG、FSR、TSR 追溯 | 保留原能力；增加 TSR 與 Evidence 的連結、測試案例及結果檢查 | 新增 `tools/evidence_check.py` |
-| Observation 驗證 | 單一工具結果格式 | `selected_tool`、`SUMMARY_KEYS`、工具專屬格式驗證 | `_valid_success()`、`decision_node()` |
-| 最終回覆 | 追溯性摘要 | 依實際工具輸出不同摘要；Evidence 加入工作表名稱 | `finalize_node()` |
-| 實驗與評估 | 原有正常／異常案例與 17 組單元測試 | 12 組 Before/After 案例、Ground Truth、自動化評估與回歸測試 | `test_data/`、`evaluate.py`、`logs/assignment3/` |
-| 既有工具 | `traceability_check.py` | **不修改**；原有 17 組測試仍通過 | `tools/traceability_check.py`、`test_tool.py` |
+## 1. 版本沿革與改善目標
 
-### 實測成果一覽
+| 版本 | 功能與改善 | 歷史版本 |
+| --- | --- | --- |
+| 作業二 | SG → FSR → TSR 的結構化需求追溯性檢查 | [assignment-2](https://github.com/Lincoln951753/ISO26262_AI_Agent/tree/assignment-2)（565fa66） |
+| 作業三 | 保留追溯性工具，新增 TSR 驗證證據紀錄檢查及 LLM 多工具選擇 | [assignment-3](https://github.com/Lincoln951753/ISO26262_AI_Agent/tree/assignment-3)（077506e） |
+| 作業四 | 新增授權標準知識庫、來源約束生成、人工引導式查詢分解、參數綁定、異常與表格格式測試、容器依賴版本約束 | assignment-4-development；RC1 |
 
-| 指標 | Before | After |
-| --- | ---: | ---: |
-| 任務達成率（擴充後任務集） | 5/12（41.67%） | **12/12（100%）** |
-| 原有追溯任務（含異常） | 5/5 | 5/5 |
-| 新增 Evidence 任務（含異常） | 0/7（不支援） | **7/7** |
-| 多工具選擇正確率 | N/A | **12/12（100%）** |
-| Recall / F1-score | 37.50% / 54.55% | 100% / 100% |
-| 平均執行時間 | 5.447 s | 6.405 s |
+作業三原始程式、測試資料、評估程式、日誌及 Git 歷史保留。RC1 不重寫兩項 Excel 工具，而是在既有 LangGraph 工作流中增加標準知識檢索與生成分支，以降低回歸風險。
 
-**主要驗收入口：** [完整自動化評估](logs/assignment3/evaluation_results.txt) ｜ [代表案例 TC-06](logs/assignment3/after/a3_tc06.txt) ｜ [17 組回歸測試](logs/assignment3/regression_test.txt) ｜ [工具規格](TOOL_DEFINITION.md)
+本次期末改善重點亦回應老師對作業一的時程和驗收門檻，以及作業三的同介面對照與不同表格格式驗證要求。專案時程、正式需求與驗收門檻另於期末專案規劃文件列明。本 README 為操作與驗證入口，不取代正式專案規劃文件或技術文件。
 
-> 本專案只檢查自訂模擬 Excel 紀錄，不代表實際測試已執行、功能安全已達成或符合 ISO 26262。尚無正式標準條文 RAG、PDF 解析、ASIL 或需求語義判斷。
-
-## 1. 改善動機與技術選擇
-
-我希望將作業二的單一追溯性 MVP 推進為可依任務選擇工具的文件審查 Agent。功能安全需求除上下層連結外，也需要管理需求與驗證紀錄的關係；因此以 Evidence 作為第二種可明確定義規則的審查任務。
-
-選擇 Multi-Tool Selection 而非直接增加 RAG 或完整自主 Planning，是因為目前已有穩定的 Excel 工具與 LangGraph 流程，可以在保留基準的前提下驗證 LLM 的工具選擇能力，並以相同資料集比較功能覆蓋。Evidence Check 是用來承載此技術改善的第二個工具，不是另行宣稱完成正式安全驗證。
-
-## 2. Agent 架構與程式邏輯
+## 2. 系統架構與工具
 
 ```mermaid
 flowchart TD
-    A[REVIEW_FILE + REVIEW_GOAL] --> B[agent_node: Qwen3]
-    B --> C{route_after_agent}
-    C -->|Tool Call| D[tool_node: 驗證名稱與檔名]
-    C -->|無呼叫且可重試| R[retry_node]
+    A["REVIEW_FILE / REVIEW_GOAL"] --> B["agent_node：Qwen3 Tool Calling"]
+    B --> C{"工具呼叫有效？"}
+    C -->|無呼叫且可重試| R["retry_node"]
     R --> B
-    C -->|仍無呼叫| N[no_tool_node]
-    C -->|模型錯誤| E[error_node]
-    D --> T[traceability_check]
-    D --> V[evidence_check]
-    T --> O[Observation JSON]
+    C -->|失敗或仍無工具| E["error / no_tool"]
+    C -->|呼叫| D["tool_node：參數綁定與動態派送"]
+    D --> T["traceability_check"]
+    D --> V["evidence_check"]
+    D --> S["standard_lookup"]
+    S <--> K["ChromaDB：Part 3 / Part 4"]
+    T --> O["Observation JSON"]
     V --> O
-    O --> F[decision_node: 依 selected_tool 驗證]
-    F -->|有效 success| G[finalize_node]
-    F -->|error 或無效結果| E
-    G --> H[Final Answer / Exit 0]
-    E --> I[Error Answer / Exit 1]
-    N --> I
+    S --> O
+    O --> F{"decision_node：驗證 Observation"}
+    F -->|有效 Excel 結果| H["finalize"]
+    F -->|有效標準檢索| G["rag_answer：來源約束生成"]
+    G -->|引用驗證成功| H
+    G -->|證據不足或無效| E
+    F -->|錯誤或無效| E
+    H --> I["Exit 0"]
+    E --> J["Exit 1"]
 ```
 
-| 程式位置 | 責任與設計原因 |
-| --- | --- |
-| `SYSTEM_PROMPT`、`model.bind_tools(list(TOOLS.values()))` | 向模型提供兩工具的用途與單次呼叫約束；不依檔名或案例編號選工具 |
-| `agent_node()`、`route_after_agent()`、`retry_node()` | 取得模型 Tool Call；無呼叫時有限重試，最多兩次模型呼叫 |
-| `tool_node()` | 只接受一個已註冊工具、字串檔名且與使用者指定一致；以 `TOOLS[name].invoke(...)` 真正執行 |
-| `tools/` | Python/openpyxl 檢查實際 Excel；不是 LLM 產生的資料 |
-| `selected_tool`、`SUMMARY_KEYS`、`_valid_success()` | 依工具驗證摘要計數、Issue 數量、資料型態及列號；Evidence 另驗證工作表名稱 |
-| `decision_node()` | 僅有效 success Observation 進入 finalize；錯誤或不一致結果進入 error |
-| `finalize_node()` | 依驗證後的 Observation 組成文字，不另讓 LLM 推測缺失 |
-
-Python Agent 與 Ollama 分別執行在 Podman 容器，透過 `iso26262-net`、`http://ollama:11434` 連線；模型為 `qwen3:4b-instruct`，temperature=0。此架構為**單次任務的多工具選擇 + State-based Decision**，不支援多工具串接、完整 ReAct 或自主 Planning。
-
-## 3. 兩個工具及資料規格
-
-| 工具 | 必要工作表及欄位 | 用途 |
+| 工具 | 輸入 | 功能 |
 | --- | --- | --- |
-| `traceability_check` | SG: `ID`, `Description`；FSR: `ID`, `SG_ID`, `Description`；TSR: `ID`, `FSR_ID`, `Description` | 上下層 ID、引用、缺漏及資料品質 |
-| `evidence_check` | TSR: `ID`；Evidence: `ID`, `TSR_ID`, `Test_Case`, `Result` | 驗證紀錄連結、測試案例與 PASS/FAIL 紀錄 |
+| `traceability_check` | `file_path` | SG、FSR、TSR ID、連結與資料品質檢查 |
+| `evidence_check` | `file_path` | TSR 與 Evidence 紀錄連結、測試案例與結果檢查 |
+| `standard_lookup` | `query`；選用 `part`、`sub_queries` | 正式標準知識庫的語意檢索及候選來源定位 |
 
-兩工具均接受 `file_path` 字串（Agent 層只接受 `test_data/` 內的 `.xlsx` 檔名），成功回傳 `status`、`summary`、`issues`；錯誤回傳 `status=error` 與 `message`。詳細規則與所有 Issue 類型見 [TOOL_DEFINITION.md](TOOL_DEFINITION.md)。標題位於第 1 列，資料從第 2 列起。欄位為專案自訂，不是標準指定格式。
+- 模型依自然語言選擇工具；每項任務只執行一個工具。未呼叫工具時最多額外重試一次。
+- Excel 檔案名稱與查詢目標以原始使用者輸入為準；明確指定標準 Part 時由程式正規化並綁定，不直接信任模型產生的格式。
+- CSV、Word、任意格式 PDF 專案文件審查、多工具連續執行、自主 Planning 與跨對話記憶並非目前功能。
+- RAG 分支使用 `grounded-v4` 提示詞及結構化輸出；引用以候選證據別名對應實際 Chunk ID，拒絕未知引用。內容仍須人工核對。
 
-`status=success` 與 Exit Code 0 表示完成檢查，即使找到缺失也一樣；`status=error` 與 Exit Code 1 表示未完成，不應產生可靠審查結論。預期錯誤案例正確回報 Exit 1 才是測試 PASS。
+### 2.1 Excel 輸入規格
 
-## 4. 實驗設計與結果
-
-### 4.1 控制條件與測試資料
-
-- Baseline：Git commit `565fa6649792e95182d79948bcc1d773ce5e2a25`，tag `assignment-2`，實測 Image `iso26262-agent:final`（`7d57096d662e`）。
-- After：`assignment-3-development`，無快取建置 `iso26262-agent:assignment3`（`bf0915559382`）。
-- 同一 Windows 11 + WSL2 + Podman 主機、同一 Ollama 模型、同一批資料，唯輸入介面不同：Before 固定追溯性任務，After 提供自然語言目標。
-- 12 個案例含 11 份 Excel，TC-11 刻意不建立檔案；[Ground Truth](test_data/assignment3_ground_truth.json) 記錄預期工具、缺失與錯誤。兩組正常、八組有缺失、兩組異常。
-- 每個正式案例各執行一次；時間包含容器啟動與模型推論，並非單純 Python 工具耗時。正式 Before 使用 UTF-8 重跑紀錄，不混入首次亂碼日誌。
-
-| 案例 | 預期結果（缺失 ID／列） | Before | After | Before s | After s |
-| --- | --- | --- | --- | ---: | ---: |
-| TC-01 | 追溯正常 | PASS | PASS | 4.856 | 6.780 |
-| TC-02 | FSR_WITHOUT_TSR / FSR-002 / 3 | PASS | PASS | 5.575 | 7.920 |
-| TC-03 | INVALID_SG_REFERENCE / FSR-002 / 3 | PASS | PASS | 5.666 | 7.142 |
-| TC-04 | DUPLICATE_TSR_ID / TSR-001 / 3 | PASS | PASS | 5.411 | 6.237 |
-| TC-05 | Evidence 正常 | UNSUPPORTED | PASS | 5.265 | 6.099 |
-| TC-06 | TSR_WITHOUT_EVIDENCE / TSR-002 / 3 | UNSUPPORTED | PASS | 5.575 | 6.017 |
-| TC-07 | INVALID_TSR_REFERENCE / EV-002 / 3 | UNSUPPORTED | PASS | 5.544 | 6.258 |
-| TC-08 | MISSING_TEST_CASE / EV-001 / 2 | UNSUPPORTED | PASS | 5.681 | 5.966 |
-| TC-09 | MISSING_TEST_RESULT / EV-001 / 2 | UNSUPPORTED | PASS | 5.587 | 6.195 |
-| TC-10 | FAILED_TEST_RESULT / EV-001 / 2 | UNSUPPORTED | PASS | 5.600 | 6.039 |
-| TC-11 | File not found | PASS | PASS | 5.309 | 5.946 |
-| TC-12 | Missing sheet: Evidence | UNSUPPORTED | PASS | 5.297 | 6.260 |
-
-TC-01～04、11 預期選擇追溯工具；其餘預期選擇 Evidence 工具。After 兩類工具均正確選擇；TC-11、12 為 Exit 1，其餘為 Exit 0。
-
-### 4.2 自動化評估方法與指標
-
-`evaluate.py` 讀取 Ground Truth 和正式日誌，核對工具、檔名、Observation 狀態、缺失集合（type、requirement、row）、issue_count、下一節點及 Exit Code；異常案例另核對錯誤訊息。工作表與 Final Answer 的文字則人工核對，不宣稱評估程式逐字驗證這些欄位。評估程式正常執行 Exit 0 不等同所有案例 PASS，仍須讀取輸出的各案例結果。
-
-| 指標 | 定義 | Before | After |
-| --- | --- | ---: | ---: |
-| 任務達成率 | 符合預期案例數 / 12 | 41.67% | 100% |
-| 工具選擇正確率 | 正確工具數 / 12（After） | N/A | 100% |
-| 預期異常處理 | 正確異常案例數 / 2 | 1/2 | 2/2 |
-| TP / FP / FN | 正確／多報／漏報目標缺失 | 3 / 0 / 5 | 8 / 0 / 0 |
-| Precision | TP / (TP + FP) | 100% | 100% |
-| Recall | TP / (TP + FN) | 37.50% | 100% |
-| F1-score | 2TP / (2TP + FP + FN) | 54.55% | 100% |
-| 總時間 | 12 組時間加總 | 65.366 s | 76.859 s |
-| 平均時間 | 總時間 / 12 | 5.447 s | 6.405 s |
-
-缺失指標排除兩組異常案例，將 Before 不支援任務中的五筆目標缺失計入 FN，屬於擴充任務範圍的功能覆蓋比較。Before 的多工具選擇不適用，不是 0% 或 41.67% 的路由準確率。
-
-**自然語言審查目標說明：**
-
-`assignment3_ground_truth.json` 中各案例的 `goal` 為個別測試情境的設計描述。正式 After 批次實驗採用以下兩類統一的自然語言審查目標：
-
-- 追溯性審查（TC-01～04、TC-11）：請檢查 SG、FSR、TSR 之間的需求追溯關係與完整性。
-- 驗證證據審查（TC-05～10、TC-12）：請檢查技術安全需求的驗證證據完整性、測試案例與測試結果。
-
-實驗未直接指定工具名稱，而是由 LLM 根據審查目標選擇適當工具。本次 100% 工具選擇正確率僅代表上述兩類審查目標與 12 組測試案例的實測結果，尚不代表對所有自然語言措辭均能正確選擇工具。
-
-### 4.3 結果解讀
-
-- 任務達成率增加 58.33 個百分點，原有五個任務皆保持通過；新增七個任務全部達成。
-- 原有工具回歸測試 17/17 PASS（0.142 s）；新增工具直接執行測試 7/7 PASS；After Agent 端到端 12/12 PASS。三類測試不可直接相加為端到端案例數。
-- 平均時間增加 0.958 s（17.58%）。這是觀察到的成本差異，不能在單次量測下將增幅完全歸因於多工具選擇。
-- 本實驗證明在此資料集上的功能覆蓋擴充與兩類任務的正確路由；並非相同輸入介面的因果對照，也不是原追溯演算法精度改善或對未知任務的普遍保證。
-
-## 5. 建置、執行與重現
-
-### 5.1 實測環境
-
-| 項目 | 配置 |
+| 工作表 | 必要欄位 |
 | --- | --- |
-| 主機 | Windows 11 x64 + WSL2 |
-| 終端機 | VS Code PowerShell |
-| Podman | 6.1.4，透過 Podman Machine（WSL）執行 |
-| Python Base Image | `python:3.12-slim` |
-| LLM 服務 | Ollama Container |
-| 模型 | `qwen3:4b-instruct` |
-| Python 套件 | LangGraph、LangChain Core、LangChain Ollama、openpyxl |
-| 容器網路 | `iso26262-net` |
+| SG | ID、Description |
+| FSR | ID、SG_ID、Description |
+| TSR（追溯性） | ID、FSR_ID、Description |
+| TSR（證據檢查） | ID |
+| Evidence | ID、TSR_ID、Test_Case、Result |
 
-**重現性說明：** 測試證據來自上述 Windows + WSL2 + Podman 環境。其他作業系統尚未完成獨立重現測試；部分相依套件使用版本範圍，Ollama 映像使用 `latest`，因此不同時間安裝的精確版本可能不同。
+表頭位於第 1 列，資料從第 2 列開始，檔案放置於 `test_data/`。欄位為本專案模擬資料規格，不代表 ISO 標準指定的表格。工具規則請參考 [TOOL_DEFINITION.md](TOOL_DEFINITION.md) 及 [作業三歷史工具規格](https://github.com/Lincoln951753/ISO26262_AI_Agent/blob/assignment-3/TOOL_DEFINITION.md)。
 
----
+### 2.2 RAG 知識庫
 
-### 5.2 Podman 安裝後的環境準備
-
-以下命令以 **Windows PowerShell** 為例；操作前需安裝 Git 與 Podman，並啟用可執行容器的 Podman Machine。首次模型下載需要網路及足夠的磁碟空間。
-
-#### 下載專案
-
-```powershell
-git clone -b assignment-3-development https://github.com/Lincoln951753/ISO26262_AI_Agent.git
-cd ISO26262_AI_Agent
+```mermaid
+flowchart LR
+    P["授權 PDF Part 3、4"] --> X["pypdf：逐頁擷取"]
+    X --> C["逐頁分塊"]
+    C --> E["Ollama：qwen3-embedding:0.6b"]
+    E --> V["本地 ChromaDB + manifest"]
+    Q["中文查詢／引導式子查詢"] --> E
+    V --> T["候選來源 Top 5"]
+    T --> G["Qwen3：來源約束生成"]
+    G --> H["來源標示與人工複核"]
 ```
 
-#### 檢查 Podman
-
-```powershell
-podman --version
-podman machine list
-podman machine start
-podman ps -a
-```
-
-若 Machine 已經執行中，`podman machine start` 可略過。Linux 原生 Podman 通常不需要 Podman Machine，直接檢查 `podman ps` 即可。
-
-#### 建立 Ollama 服務及模型
-
-**第一次建立環境時執行：**
-
-```powershell
-podman network create iso26262-net
-podman run -d --name ollama --network iso26262-net -p 127.0.0.1:11434:11434 -v ollama:/root/.ollama docker.io/ollama/ollama:latest
-podman exec ollama ollama pull qwen3:4b-instruct
-```
-
-確認服務及模型：
-
-```powershell
-podman exec ollama ollama list
-Invoke-RestMethod -Uri http://127.0.0.1:11434/api/version
-```
-
-若已有同名 `ollama` 容器，不要重複建立；停止時可使用 `podman start ollama`。如已啟動的 Ollama 不在 `iso26262-net`，需先確認網路狀態並正確連接。若本機 11434 Port 已被占用，需調整已執行的服務，避免重複綁定。
-
-### 5.3 建置兩個版本（保留獨立 Image）
-
-在作業三版本根目錄執行。使用 Git worktree 取出作業二，避免切換目前工作目錄或覆蓋新版檔案。以下為重建方式；重新建置的 Image ID 可能不同。
-
-```powershell
-podman build --no-cache -t iso26262-agent:assignment3 -f Containerfile .
-git fetch --tags
-git worktree add --detach ../ISO26262_assignment2 assignment-2
-podman build --no-cache -t iso26262-agent:assignment2-repro -f ../ISO26262_assignment2/Containerfile ../ISO26262_assignment2
-```
-
-若已有實驗用的 `iso26262-agent:final`，可直接使用，不需覆蓋。重新建置版本的重現結果不應冒充原始實驗日誌。若 worktree 已存在，可略過建立步驟並確認其 commit。
-
-### 5.4 單一案例測試（自然語言輸入）
-
-```powershell
-podman run --rm --network iso26262-net -v "$($PWD.Path)/test_data:/app/test_data:ro" -e OLLAMA_BASE_URL=http://ollama:11434 -e REVIEW_FILE=a3_tc06.xlsx -e "REVIEW_GOAL=請檢查技術安全需求是否缺少對應的驗證證據，並列出缺失與Excel列號。" iso26262-agent:assignment3
-Write-Host "Exit Code: $LASTEXITCODE"
-```
-
-預期：`evidence_check`、`TSR_WITHOUT_EVIDENCE`、TSR-002、TSR 工作表第 3 列、Exit 0。若省略 `REVIEW_GOAL`，新版預設為 SG／FSR／TSR 追溯性目標。使用 TC-11 或 TC-12 可測試異常處理（目標應與第 4 節一致）。
-
-### 5.5 重跑 12 組 Before / After（PowerShell）
-
-為避免覆蓋正式日誌，以下寫到 `logs/assignment3_rerun/`；正式評估仍讀取原始 `logs/assignment3/`。若要評估重跑資料，請在另一份專案副本中將 rerun 資料夾放到評估程式指定的路徑。以下重現指令依原實測批次整理，尚未在另一台主機獨立驗證。
-
-```powershell
-$beforeImage = 'iso26262-agent:assignment2-repro' # 或既有 iso26262-agent:final
-foreach ($phase in @('before','after')) {
-    New-Item -ItemType Directory -Force "logs/assignment3_rerun/$phase" | Out-Null
-    1..12 | ForEach-Object {
-        $i = $_
-        $id = 'a3_tc{0:D2}' -f $i
-        $file = "$id.xlsx"
-        $log = "logs\assignment3_rerun\$phase\$id.txt"
-        $image = $beforeImage
-        $goalArg = ''
-        if ($phase -eq 'after') {
-            $image = 'iso26262-agent:assignment3'
-            if ($i -le 4 -or $i -eq 11) {
-                $goal = '請檢查SG、FSR、TSR之間的需求追溯關係與完整性。'
-            } else {
-                $goal = '請檢查技術安全需求的驗證證據完整性、測試案例與測試結果。'
-            }
-            $goalArg = '-e "REVIEW_GOAL=' + $goal + '"'
-        }
-        $timer = [System.Diagnostics.Stopwatch]::StartNew()
-        $command = "podman run --rm --network iso26262-net -v `"%CD%/test_data:/app/test_data:ro`" -e PYTHONIOENCODING=utf-8 -e OLLAMA_BASE_URL=http://ollama:11434 -e REVIEW_FILE=$file $goalArg $image > $log 2>&1"
-        cmd /c $command
-        $exitCode = $LASTEXITCODE
-        $timer.Stop()
-        $seconds = [math]::Round($timer.Elapsed.TotalSeconds, 3)
-        [System.IO.File]::AppendAllText((Join-Path $PWD.Path $log), "`r`nExit Code: $exitCode`r`nElapsed Seconds: $seconds`r`n", [System.Text.UTF8Encoding]::new($false))
-    }
-}
-```
-
-### 5.6 自動化評估與回歸測試（已實測）
-
-```powershell
-podman run --rm -v "$($PWD.Path)/evaluate.py:/app/evaluate.py:ro" -v "$($PWD.Path)/test_data:/app/test_data:ro" -v "$($PWD.Path)/logs:/app/logs:ro" --entrypoint python iso26262-agent:assignment3 /app/evaluate.py
-podman run --rm --entrypoint python iso26262-agent:assignment3 test_tool.py
-Write-Host "Unit Test Exit Code: $LASTEXITCODE"
-```
-
-評估不需要重新呼叫 LLM；回歸測試只驗證原 Python 工具，兩者均不需要 Ollama 網路。
-
-## 6. 完整 Agent Trace 與驗收證據
-
-### TC-06：實際多工具選擇紀錄
-
-```text
-=== User Input ===
-檔案：a3_tc06.xlsx。審查目標：請檢查技術安全需求的驗證證據完整性、測試案例與測試結果。 請列出問題與 Excel 列號；若無法完成請回報錯誤。
-
-=== Agent Decision (before Tool Call) ===
-Decision: call the tool(s) listed below
-
-=== Tool Call ===
-Tool: evidence_check
-Arguments: {'file_path': 'a3_tc06.xlsx'}
-
-=== Observation ===
-{"status": "success", "summary": {"TSR_count": 2, "Evidence_count": 1, "issue_count": 1}, "issues": [{"type": "TSR_WITHOUT_EVIDENCE", "sheet": "TSR", "requirement": "TSR-002", "row": 3, "message": "TSR has no linked evidence record"}]}
-
-=== Agent Decision (after Observation) ===
-Observation Status: success
-Next Node: finalize
-Reason: Valid Tool Observation; produce an evidence-based final result.
-
-=== Final Answer ===
-TSR 驗證證據紀錄檢查已完成（工具執行成功）。
-TSR：2 筆；Evidence：1 筆。
-發現 1 項問題：
-- TSR_WITHOUT_EVIDENCE：TSR-002（TSR 工作表，Excel 第 3 列）。
-注意：僅檢查模擬 Excel 紀錄，不證明測試實際執行，也不判定 ISO 26262 符合性。
-
-Exit Code: 0
-Elapsed Seconds: 6.017
-```
-
-這個案例只提供自然語言目標，不直接指定工具名稱；LLM 選擇 `evidence_check`，Python 讀取 Excel 後找出 TSR-002 未連結 Evidence，Agent 驗證 JSON 再輸出第 3 列。第二次 Decision 是程式規則，不是第二次 LLM 自由推論。
-
-### 異常與其他證據
-
-| 案例 | 實測結果 | 日誌 |
-| --- | --- | --- |
-| TC-11 | File not found；error；Exit 1 | [查看](logs/assignment3/after/a3_tc11.txt) |
-| TC-12 | Missing sheet: Evidence；error；Exit 1 | [查看](logs/assignment3/after/a3_tc12.txt) |
-| 全部 Before | 5 PASS、7 UNSUPPORTED | [資料夾](logs/assignment3/before/) |
-| 全部 After | 12 PASS | [資料夾](logs/assignment3/after/) |
-| 自動化評估 | Exit 0，完整指標 | [查看](logs/assignment3/evaluation_results.txt) |
-| 原工具回歸 | 17/17 PASS，Exit 0 | [查看](logs/assignment3/regression_test.txt) |
-
-作業二的缺欄位與 Ollama 連線失敗等歷史證據仍保留在原 `logs/`，不視為本次新版重新執行的測試。新版無 Tool Call、未知工具、多個 Tool Call、錯誤檔名及不合法 Observation 等防護已寫入程式，但未完成逐一獨立端到端測試。
-
-## 7. AI 輔助開發、本人實作與技術理解
-
-### 7.1 開發分工與使用原則
-
-依老師上課口頭說明，允許生成式 AI 輔助架構規劃、程式撰寫、除錯、理解技術與整理文件，但學生必須理解專案、實際參與、能自行操作與驗證，並對成果負責。本次實際使用 ChatGPT 作為開發及學習輔助。
-
-我採取的方式是先與 AI 討論改善方向、確認需求與驗收標準，再請 AI 依照確認的規格草擬或修改程式。我在自己的 Windows 主機中放置檔案、執行指令、建置容器、取得實際日誌，再與 AI 核對結果及分析問題。**程式碼有 AI 協助產生，並非全部由本人從零手寫；但技術取捨、操作、測試與成果確認是我參與的工作。** 我不將 AI 預測的結果當作實測，也不以生成文件取代理解程式。
-
-### 7.2 我如何與 AI 溝通（按開發過程整理，非逐字對話）
-
-| 階段 | 我的需求、確認與限制 | AI 協助內容 | 本人實際操作與驗證 |
-| --- | --- | --- | --- |
-| 規劃與取捨 | 確認以作業二為基礎，選 Multi-Tool Selection + Evidence Check；以穩定繳交與期末延伸為優先 | 比較技術方向、提出實作及驗收流程 | 確認方案與實作範圍，不任意擴增功能 |
-| 保存基準 | 同一 Repository、保留作業二版本，不讓新版覆蓋基準 | 提供 Git tag、分支與容器操作指令 | 在 PowerShell 核對 commit、推送 `assignment-2`、建立開發分支 |
-| 定義新工具 | 先約定兩類任務與可驗證的缺失類型；一次只選一工具，依自然語言而非案例檔名 | 產生 Evidence 工具及新版 Agent 程式草稿 | 放置 `evidence_check.py`；先在原 Image 直接驗證 7 組 Evidence 案例，再替換 `agent.py` |
-| 整合與觀察 | 保留追溯工具、錯誤處理及可追蹤的 Observation；避免 LLM 自行編造結果 | 建議工具註冊、動態派送及工具專屬結果驗證 | 無快取建置新版 Image，執行 TC-06，核對 Tool Call、JSON、下一節點及 Exit Code |
-| 實驗與除錯 | 要求使用相同資料集與真實執行紀錄比較，逐步確認結果 | 協助產生模擬資料與 Ground Truth、批次指令，分析日誌編碼問題 | 實際執行兩輪各 12 組案例；發現 PowerShell 重導向中文亂碼後，採用 UTF-8 設定與 cmd 重導向重新保存 Before |
-| 結果驗證 | 必須保留既有功能，不能只看 Exit Code 判定成功 | 草擬 `evaluate.py`、協助核對缺失及量化指標 | 執行 17 組原工具單元測試、執行自動化評估、取得完整 PASS 與統計輸出 |
-
-我的協作方式是逐步確認，而不是一次要求 AI 產生整個專案後直接提交。遇到不清楚的結果，先提供終端機實際輸出，再確認下一步，不把尚未執行的測試寫成 PASS。
-
-### 7.3 技術理解與口頭說明重點
-
-以下是本次開發所涉及、我需要能自行解釋的技術原理與驗證方法：
-
-| 問題 | 我的技術說明 |
+| 項目 | RC1 設定 |
 | --- | --- |
-| 為什麼不直接讓 LLM 讀表並回答？ | ID 比對、空欄位與列號是可確定的規則，交給 Python 可重現、可測試；LLM 適合理解目標及選擇工具。 |
-| 如何確認不是硬編碼選工具？ | 測試批次只設定審查目標與檔名；Agent 將兩工具綁定給模型，`tool_node` 依模型回傳的名稱派送，而非以 TC 編號決定工具。批次腳本依案例安排目標只是實驗設計。 |
-| Tool Call 和 Observation 有何不同？ | Tool Call 是模型提出的工具名稱與參數，Observation 是實際 Python 執行後的 JSON；前者不能直接當作檢查結果。 |
-| 為何需要 `selected_tool`？ | 兩工具摘要欄位不同，必須依本次實際選擇的工具驗證結果格式並產生正確摘要。 |
-| 為何有缺失仍是 Exit 0？ | Exit Code 表示程序是否完成檢查，不是資料是否合格；缺檔、缺工作表等無法完成才是 Exit 1。 |
-| 如何證明沒有破壞舊功能？ | 原工具檔未修改，五組共同任務皆通過，且新版 Image 執行既有 17 組單元測試全部通過。 |
-| 為何 Before 的 Evidence 是 UNSUPPORTED？ | 作業二沒有該工具，輸入也是固定追溯性目標；不能把它當成同一演算法的錯判。 |
-| 如果模型服務或工具出錯怎麼處理？ | 先查 `podman ps`、`ollama list`、網路與服務 URL，再查看 Trace 的錯誤階段；無有效 Observation 不應輸出成功結論。 |
+| 知識範圍 | ISO 26262:2018 Part 3（概念階段）及 Part 4（系統層級產品開發） |
+| 解析與分塊 | pypdf、逐頁切塊，最多 1,200 字元，重疊 200 字元 |
+| 建置結果 | Part 3：38 頁、37 頁有文字、105 chunks；Part 4：44 頁、43 頁有文字、116 chunks；合計 221 chunks |
+| 向量模型 | qwen3-embedding:0.6b，1,024 維 |
+| 持久化集合 | iso26262_2018_qwen3_1024_v1（ChromaDB） |
+| 檢索 | Cosine distance、最多 5 筆候選、選用 Part 過濾 |
+| 來源定位 | Part、版本、PDF 實體頁序、Chunk ID；例如 ISO26262-2018-P03-PDF0027-C001 |
+| 查詢分解 | 使用者選填兩筆子查詢（REVIEW_SUB_QUERY_1 / REVIEW_SUB_QUERY_2），各執行檢索後去重、合併；不宣稱已驗證全自動查詢分解 |
 
-### 7.4 本次實際除錯與反思
+本專案不將取得授權的 PDF 原文、向量知識庫、可能含受授權資料的完整 RAG 日誌加入公開 GitHub 或 Agent Image。授權使用者須提供自己的原始文件，利用容器內的建置工具重建知識庫。索引保存在主機掛載目錄，並非令 LLM 擁有跨對話記憶。PDF 頁序與標準文件印刷頁碼可能不同。
 
-- **UTF-8 日誌：** 第一次 Before 批次使用 PowerShell 重導向時出現中文亂碼，但 JSON 仍可讀。改用 `PYTHONIOENCODING=utf-8` 與 cmd 重導向後重新執行，保留正式 UTF-8 日誌，避免混用兩次量測。
-- **容器服務：** 啟動 Ollama 後首次查詢模型清單未成功；再次查詢確認 `qwen3:4b-instruct` 已可使用才繼續實驗。這提醒我容器啟動與服務就緒不一定同步。
-- **實驗判定：** Exit Code 正確不代表工具選對或缺失找對，因此再檢查 Observation 與 Ground Truth，並以自動化評估保存結果。
-- **開發學習：** 我需要能從 User Input 一路解釋到 Tool Call、Observation、LangGraph 分流與最終回覆，並理解模型選擇與確定性程式規則的分工。
-
-## 8. Repository 結構與限制
+## 3. 專案結構
 
 ```text
 ISO26262_AI_Agent/
-├── README.md
-├── TOOL_DEFINITION.md
-├── agent.py                     # 修改：多工具選擇
-├── evaluate.py                  # 新增：自動化評估
+├── agent.py
 ├── Containerfile
 ├── requirements.txt
-├── test_tool.py                 # 保留：原工具 17 組單元測試
-├── tools/
-│   ├── traceability_check.py    # 保留
-│   └── evidence_check.py        # 新增
+├── constraints.txt
+├── .gitignore / .containerignore
+├── test_tool.py
+├── evaluate.py                         # 作業三評估（保留）
+├── evaluate_assignment4.py             # 作業四日誌評估
 ├── test_data/
-│   ├── safety_requirements.xlsx
-│   ├── fc02_missing_column.xlsx
-│   ├── a3_tc01.xlsx ... a3_tc12.xlsx  # 無 TC-11
-│   └── assignment3_ground_truth.json
-└── logs/
-    ├── 作業二原始測試日誌
-    └── assignment3/
-        ├── before/
-        ├── after/
-        ├── regression_test.txt
-        └── evaluation_results.txt
+│   ├── assignment3_ground_truth.json
+│   ├── a3_tc*.xlsx
+│   └── a4_tc13_reordered.xlsx / a4_tc14_extra_column.xlsx
+├── tools/
+│   ├── traceability_check.py / evidence_check.py
+│   ├── pdf_parser.py / text_chunker.py / embedding.py
+│   ├── knowledge_store.py / build_knowledge_index.py
+│   ├── standard_lookup.py / rag_agent_adapter.py / rag_answer.py
+│   └── test_agent_regression.py / test_query_decomposition.py / test_retrieval.py
+├── logs/assignment3/                   # 原作業三可公開的測試證據
+├── README.md
+└── TOOL_DEFINITION.md
 ```
-## 9. GitHub 全新 Clone 重現驗證
 
-從 GitHub `assignment-3-development` 分支（Commit `dfe1514`）全新 Clone 至獨立資料夾，在 Windows 11 + WSL2 + Podman 環境完成以下驗收：
+`logs/assignment4/` 為本機實驗日誌目錄，受 Git 與容器建置排除規則保護。授權標準與知識庫建議置於專案外部的資料夾。不要將 PDF、索引或原始 RAG 日誌強制加入 Git。
 
-| 驗收項目 | 實際結果 |
+## 4. 安裝與執行：Windows PowerShell + Podman
+
+以下指令假設已安裝並啟動 Podman，且有權使用 Ollama 模型及 ISO 文件。已在開發機實測 RC1 Image；新的乾淨 Clone 和其他作業系統尚待獨立確認。所有 Python 操作由容器執行，不需在 Windows 安裝 Python 套件。
+
+### 4.1 取得程式與啟動 Podman
+
+期末分支發布後，可執行：
+
+```powershell
+git clone --branch assignment-4-development https://github.com/Lincoln951753/ISO26262_AI_Agent.git
+Set-Location ISO26262_AI_Agent
+git --no-pager log -1 --oneline
+podman machine list
+podman version
+```
+
+若尚未建立 Podman Machine，先 `podman machine init`；若已存在但停止，執行 `podman machine start`。開發機已存在的 Machine、Network、Ollama 容器不需重建。
+
+為維持繁體中文主控台及輸出編碼，執行：
+
+```powershell
+chcp 65001
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+```
+
+### 4.2 啟動 Ollama 服務與模型
+
+首次建置（如已存在同名網路或容器，請使用下一段的指令重新啟動，不要刪除既有模型）：
+
+```powershell
+podman network create iso26262-net
+podman volume create iso26262-ollama-models
+podman run -d --name ollama --network iso26262-net -p 127.0.0.1:11434:11434 -v iso26262-ollama-models:/root/.ollama docker.io/ollama/ollama:latest
+```
+
+既有環境可使用 `podman start ollama`。接著確認並取得模型：
+
+```powershell
+podman exec ollama ollama pull qwen3:4b-instruct
+podman exec ollama ollama pull qwen3-embedding:0.6b
+podman exec ollama ollama list
+```
+
+模型服務在相同網路內由 `http://ollama:11434` 存取。首次下載需要網路及足夠磁碟空間；完成建置、下載後，日常推論使用本機模型。
+
+### 4.3 建立 Agent Image
+
+```powershell
+podman build --no-cache -t iso26262-agent:assignment4-rc1 -f Containerfile .
+Write-Host "Build Exit Code: $LASTEXITCODE"
+podman run --rm --entrypoint python iso26262-agent:assignment4-rc1 -m pip check
+podman run --rm --entrypoint python iso26262-agent:assignment4-rc1 test_tool.py
+```
+
+預期建置成功、pip check 無相依性錯誤、原 17 組單元測試全部通過。重建 Image ID 不一定與開發機相同，因基底 Image、模型與建置環境可能更新。建置採 8 項直接相依套件固定版本，並以 `constraints.txt` 約束完整相依版本；開發機 RC1 的 106 個套件均核對一致。
+
+### 4.4 Excel 審查（不需要知識庫）
+
+```powershell
+podman run --rm --network iso26262-net -e OLLAMA_BASE_URL=http://ollama:11434 -e REVIEW_FILE=a3_tc02.xlsx -e "REVIEW_GOAL=找出缺少下層 TSR 的功能安全需求。" iso26262-agent:assignment4-rc1
+Write-Host "Exit Code: $LASTEXITCODE"
+```
+
+預期選擇 `traceability_check`，發現 `FSR_WITHOUT_TSR`（FSR-002，Excel 第 3 列），Exit 0。
+
+```powershell
+podman run --rm --network iso26262-net -e OLLAMA_BASE_URL=http://ollama:11434 -e REVIEW_FILE=a3_tc06.xlsx -e "REVIEW_GOAL=找出沒有對應驗證證據的技術安全需求。" iso26262-agent:assignment4-rc1
+Write-Host "Exit Code: $LASTEXITCODE"
+```
+
+預期選擇 `evidence_check`，發現 `TSR_WITHOUT_EVIDENCE`（TSR-002，TSR 工作表第 3 列），Exit 0。
+
+### 4.5 使用授權 PDF 正式建置知識庫
+
+將合法取得且有權供本機處理的以下兩個檔案存於專案外部，例如 `Documents\ISO26262_Knowledge`：
+
+- ISO-26262-3-2018.pdf
+- ISO-26262-4-2018.pdf
+
+設定目錄及建立新的空索引位置；若已建好且欲使用原索引，改設現有路徑並跳過建置，不覆蓋既有資料。
+
+```powershell
+$knowledgeDir = Join-Path $HOME "Documents\ISO26262_Knowledge"
+$indexDir = Join-Path $HOME "Documents\ISO26262_Index\parts03_04_v1"
+New-Item -ItemType Directory -Path $indexDir -Force | Out-Null
+```
+
+確認目錄內有兩份 PDF、索引目錄為空後，再執行：
+
+```powershell
+podman run --rm --network iso26262-net -e OLLAMA_BASE_URL=http://ollama:11434 -e ISO_KNOWLEDGE_DIR=/knowledge -e ISO_INDEX_DIR=/index -v "${knowledgeDir}:/knowledge:ro" -v "${indexDir}:/index:rw" --entrypoint python iso26262-agent:assignment4-rc1 -u -m tools.build_knowledge_index
+Write-Host "Exit Code: $LASTEXITCODE"
+```
+
+開發機使用的同版文件建置結果為 Expected chunks 221 / Indexed chunks 221、Chunk ID verification PASS、Source metadata verification PASS、Exit 0，並建立 `manifest.json`。不同來源 PDF 的排版或換頁可能影響分塊數，應以實際來源及建置結果確認，不視為可直接互換。
+
+### 4.6 查詢標準知識（TC-15）
+
+```powershell
+podman run --rm --network iso26262-net -e OLLAMA_BASE_URL=http://ollama:11434 -e ISO_INDEX_DIR=/index -e "REVIEW_FILE=" -e "REVIEW_GOAL=危害分析與風險評估應如何考量嚴重度、暴露率及可控性？" -v "${indexDir}:/index:rw" iso26262-agent:assignment4-rc1
+Write-Host "Exit Code: $LASTEXITCODE"
+```
+
+預期 `standard_lookup` → `rag_answer` → `finalize`，列出 Part 3 PDF 來源與 Chunk ID，Answer Status: answered、Citation ID validation: PASS。實際回答必須由人員審查，不能把引用格式驗證當作條文正確性。
+
+### 4.7 查詢分解（TC-16、TC-17）
+
+TC-16 以人工引導的兩筆子查詢，讓工具分別檢索不同技術概念：
+
+```powershell
+podman run --rm --network iso26262-net -e OLLAMA_BASE_URL=http://ollama:11434 -e ISO_INDEX_DIR=/index -e "REVIEW_FILE=" -e "REVIEW_GOAL=系統層級的技術安全需求應如何分配至系統元件，並建立技術安全概念？" -e "REVIEW_SUB_QUERY_1=如何建立系統架構設計與技術安全概念，並確認系統架構滿足技術安全需求？" -e "REVIEW_SUB_QUERY_2=技術安全需求如何分配至系統架構設計元件，並決定由系統、硬體或軟體實作？" -v "${indexDir}:/index:rw" iso26262-agent:assignment4-rc1
+Write-Host "Exit Code: $LASTEXITCODE"
+```
+
+TC-17 是獨立檢索實驗，原始查詢與上述兩筆子查詢對照：
+
+```powershell
+podman run --rm --network iso26262-net -e OLLAMA_BASE_URL=http://ollama:11434 -e ISO_INDEX_DIR=/index -v "${indexDir}:/index:rw" --entrypoint python iso26262-agent:assignment4-rc1 -u -m tools.test_query_decomposition
+Write-Host "Exit Code: $LASTEXITCODE"
+```
+
+開發機實測兩種方法均取 5 筆，目標 Part 4 PDF 第 17、19 頁涵蓋率由 0/2 提升至 2/2。這是指定測試問題上的目標頁面涵蓋改善，而非整體 RAG 準確率或自動分解正確率。
+
+### 4.8 異常測試
+
+| 案例 | 重現方式 | 預期 |
+| --- | --- | --- |
+| TC-11 | Excel 追溯性查詢，檔名 a3_tc11.xlsx（刻意不存在） | File not found；Exit 1 |
+| TC-12 | Excel evidence 查詢，a3_tc12.xlsx | Missing sheet: Evidence；Exit 1 |
+| TC-18 | 查詢下方不存在的虛構專案，指定 Part 3 | part_filter=3，Answer Status: insufficient；Exit 1 |
+| TC-19 | TC-15 查詢，不掛載索引，ISO_INDEX_DIR=/__tc19_missing_index__ | Observation error（缺 manifest.json）；Exit 1 |
+| TC-20 | TC-01 查詢，將 OLLAMA_BASE_URL 改成 http://127.0.0.1:11434（Agent 容器內無模型服務） | LLM service error；Exit 1 |
+
+TC-18：
+
+```powershell
+podman run --rm --network iso26262-net -e OLLAMA_BASE_URL=http://ollama:11434 -e ISO_INDEX_DIR=/index -e "REVIEW_FILE=" -e "REVIEW_GOAL=請只依據 ISO 26262-3:2018 文件，查詢虛構測試專案 DEMO-ECU-2026 的 HARA 審查報告核准日期與核准人姓名。若沒有相關證據，請回報證據不足，不得推測。" -v "${indexDir}:/index:rw" iso26262-agent:assignment4-rc1
+Write-Host "Exit Code: $LASTEXITCODE"
+```
+
+Exit 0 代表完成有效工具審查或引用通過驗證的參考解說，並非無缺失。Exit 1 代表無法提供可靠結果；對預期異常案例而言，安全拒絕是測試通過的必要條件。
+
+## 5. 其他平台操作原則（Linux / macOS）
+
+以下為 POSIX Shell 對應範例，尚未於獨立 Linux / macOS 主機實測。macOS 需先啟動 Podman Machine；Linux 可使用當地原生 Podman Engine。同樣使用容器、網路、合法 PDF 掛載及本機模型。
+
+```bash
+git clone --branch assignment-4-development https://github.com/Lincoln951753/ISO26262_AI_Agent.git
+cd ISO26262_AI_Agent
+podman network create iso26262-net
+podman volume create iso26262-ollama-models
+podman run -d --name ollama --network iso26262-net -p 127.0.0.1:11434:11434 -v iso26262-ollama-models:/root/.ollama docker.io/ollama/ollama:latest
+podman exec ollama ollama pull qwen3:4b-instruct
+podman exec ollama ollama pull qwen3-embedding:0.6b
+podman build --no-cache -t iso26262-agent:assignment4-rc1 -f Containerfile .
+podman run --rm --network iso26262-net -e OLLAMA_BASE_URL=http://ollama:11434 -e REVIEW_FILE=a3_tc02.xlsx -e 'REVIEW_GOAL=找出缺少下層 TSR 的功能安全需求。' iso26262-agent:assignment4-rc1
+```
+
+將授權 PDF 置於以下目錄（可自行修改），使用空的索引目錄建置：
+
+```bash
+knowledgeDir="$HOME/ISO26262_Knowledge"
+indexDir="$HOME/ISO26262_Index/parts03_04_v1"
+mkdir -p "$indexDir"
+podman run --rm --network iso26262-net -e OLLAMA_BASE_URL=http://ollama:11434 -e ISO_KNOWLEDGE_DIR=/knowledge -e ISO_INDEX_DIR=/index -v "${knowledgeDir}:/knowledge:ro" -v "${indexDir}:/index:rw" --entrypoint python iso26262-agent:assignment4-rc1 -u -m tools.build_knowledge_index
+podman run --rm --network iso26262-net -e OLLAMA_BASE_URL=http://ollama:11434 -e ISO_INDEX_DIR=/index -e 'REVIEW_FILE=' -e 'REVIEW_GOAL=危害分析與風險評估應如何考量嚴重度、暴露率及可控性？' -v "${indexDir}:/index:rw" iso26262-agent:assignment4-rc1
+```
+
+注意不同 CPU 架構、容器 Image 相依套件可用性、模型運行記憶體、Podman VM 共享目錄權限及 Linux SELinux 掛載政策皆須於目標平台核對。遇到掛載錯誤，先確認目錄存在、已共享且容器有必要讀寫權限；勿直接解除主機安全設定。
+
+## 6. RC1 實際驗證結果
+
+### 6.1 評估範圍與結果
+
+2026-12-27 以同一 RC1 Image 執行正式測試：19 個端到端案例加 1 個獨立檢索實驗。原作業三 Ground Truth 不變；新增兩種 Excel 格式、兩個 RAG 正向案例、查詢分解實驗及三個異常案例。
+
+| 案例 | 任務 | 結果 |
+| --- | --- | --- |
+| TC-01～12 | 作業三原始資料及 Ground Truth、兩工具、正常及錯誤案例 | 12/12 PASS |
+| TC-13 | 調換 SG、FSR、TSR 欄位順序 | PASS |
+| TC-14 | Evidence 插入 Reviewer Note 欄位 | PASS |
+| TC-15 | Part 3 HARA，單查詢、來源約束生成 | REVIEW_REQUIRED（自動檢查通過） |
+| TC-16 | Part 4 技術安全概念與需求分配、引導式查詢分解 | REVIEW_REQUIRED（自動檢查通過） |
+| TC-17 | 原始查詢 vs. 引導式子查詢，目標頁涵蓋 | PASS |
+| TC-18 | 原始指定 Part 3 的查詢，證據不足拒答 | PASS |
+| TC-19 | 索引缺失 | PASS |
+| TC-20 | LLM 服務不可用 | PASS |
+
+| 指標 | RC1 實測 |
+| --- | ---: |
+| 原 17 個單元測試 | 17/17 |
+| RAG 參數綁定檢查 | 13/13 |
+| 引用與拒答檢查 | 3/3 |
+| Excel 任務達成、工具選擇 | 各 14/14 |
+| Excel 預期錯誤處理 | 2/2 |
+| Excel 發現缺失（12 個預期成功案例） | TP=10、FP=0、FN=0 |
+| Excel Precision / Recall / F1 | 各 100%（限本資料集） |
+| 正式案例 PASS / PASS_REVISED / REVIEW_REQUIRED / FAIL | 18 / 0 / 2 / 0 |
+| 嚴格原始案例通過率 | 18/20（90%） |
+| 評估狀態與程式 Exit Code | REVIEW_REQUIRED / 2 |
+
+TC-18 初次曾因模型將 Part 3 產生為字串 26262-3 發生 ValidationError；RC1 從原始使用者輸入綁定整數 3，於原問題重測通過，保留前期失敗紀錄於本機，不以改寫問題取代原測試。
+
+TC-15 的暴露率、危險事件頻率與風險函數說法仍有語意精確度問題；TC-16 的 ASIL 繼承條件與系統架構迭代敘述仍需核對適用條件。兩者不得列為語意驗收通過。
+
+### 6.2 效能與比較
+
+| 項目 | 實測時間 |
+| --- | ---: |
+| 14 個 Excel 案例平均 | 24.519 s |
+| 14 個 Excel 案例總計 | 343.263 s |
+| TC-15 RAG | 114.092 s |
+| TC-16 RAG（引導式查詢分解） | 123.969 s |
+| TC-17 獨立檢索實驗 | 6.885 s |
+| TC-18 / TC-19 / TC-20 | 76.052 / 28.307 / 2.541 s |
+| 開發階段初次 221-chunk 知識庫建置 | 221.93 s |
+
+以上為單次實際測量，包含容器啟動等操作開銷（知識庫建置為建置程式自身計時），非 SLA 或統計穩定性保證。作業三 12/12 的測試結果可見 [歷史評估紀錄](https://github.com/Lincoln951753/ISO26262_AI_Agent/blob/assignment-3/logs/assignment3/evaluation_results.txt)。因輸入目標、套件版本與運行條件有差異，不直接將跨版本時間變化歸因於 RAG。
+
+### 6.3 自動評估及證據保管
+
+`evaluate_assignment4.py` 只讀取已完成的真實測試日誌與固定 Ground Truth，核對 Tool、Observation、Issue、節點、引用識別碼相關檢查、Exit Code 及異常訊息；不執行 Agent，不修改日誌，不輸出 PDF 原文、向量或來源片段。
+
+RC1 開發機實際日誌包含：
+
+- `logs/assignment4/rc1_regression_20261227_094813/`（TC-01～12）
+- `logs/assignment4/rc1_format_20261227_094813/`（TC-13～14）
+- `logs/assignment4/rc1_rag_20261227_095624/`（TC-15～20）
+- `logs/assignment4/RC1_evaluation_summary_20261227_100551.txt`
+- `logs/assignment4/RC1_environment_20261227_100808.txt`
+
+日誌保留在授權的本機環境，不在公開 GitHub。教師可在自己的容器中重跑並保留日誌。原 Excel 案例的檔名、查詢及驗收值以 `test_data/assignment3_ground_truth.json` 為準；TC-13、TC-14 分別沿用 TC-02、TC-06 的目的與預期缺失。新測試的輸入參見第 4 節。
+
+日誌記錄需保留完整 Agent 輸出，並在末尾寫入實際的 `Exit Code: <整數>`、`Elapsed Seconds: <秒數>`。TC-01～12 檔名沿用 a3_tc01.txt 至 a3_tc12.txt；TC-13～20 使用 TC-13.txt 至 TC-20.txt。下列指令重讀**開發機既有 RC1 日誌**（新環境須將各路徑換為實際重跑的檔名及資料夾）：
+
+```powershell
+$logsDir = (Resolve-Path .\logs\assignment4).Path
+podman run --rm -v "${logsDir}:/evaluation_logs:ro" --entrypoint python iso26262-agent:assignment4-rc1 evaluate_assignment4.py --root /app --logs-root /evaluation_logs --regression-dir rc1_regression_20261227_094813 --format-dir rc1_format_20261227_094813 --tc15 rc1_rag_20261227_095624/TC-15.txt --tc16 rc1_rag_20261227_095624/TC-16.txt --tc17 rc1_rag_20261227_095624/TC-17.txt --tc18 rc1_rag_20261227_095624/TC-18.txt --tc18-retry rc1_rag_20261227_095624/TC-18.txt --tc19 rc1_rag_20261227_095624/TC-19.txt --tc20 rc1_rag_20261227_095624/TC-20.txt
+Write-Host "Evaluator Exit Code: $LASTEXITCODE"
+```
+
+評估程式 Exit 2 代表仍有待人工審查或修正版案例，不是容器執行失敗。Exit 1 代表測試失敗或日誌檢查未完成；Exit 0 代表全部原始案例通過評估。RC1 正式結果為 Exit 2。
+
+## 7. 實驗環境與限制
+
+| 項目 | RC1 實測環境 |
 | --- | --- |
-| GitHub 全新 Clone | PASS |
-| 分支與 Commit 一致性 | PASS |
-| Podman `--no-cache` 建置 | PASS |
-| 原有追溯性功能（TC-02） | PASS |
-| 新增 Evidence 功能（TC-06） | PASS |
-| 異常處理（TC-11、TC-12） | 2/2 PASS |
-| 原有工具回歸測試 | 17/17 PASS，Exit Code 0 |
-| 自動化評估程式 | 與正式實驗數據一致，Exit Code 0 |
+| 主機 / Engine | Windows amd64；Podman 6.1.4（Client / Server）、WSL Linux amd64 |
+| Podman Machine | 6 CPU、2 GiB RAM、100 GiB 虛擬磁碟 |
+| Python | 3.12.16（Linux x86_64） |
+| Agent Image ID | 59690f95de6305f548ee00e3e078b23ef83b21e29237d9f6d7a108a62c22efb6 |
+| Agent 本機 RepoDigest | sha256:7510c0a6de92096f3b5cb0aa4f4cbf52d94bff1b86654038e33af74d890c00f1 |
+| Python 基底 Image | python:3.12-slim，ID 78976a69c067520ef8be34cde307ef9f6fea6dcefa50edb57039773d241ca0db |
+| Ollama | 0.40.16，Image ID 6c437ef9d364e1712bc7e2342b224369e3669c29d9373f1bbdd68f4601d58fd9 |
+| 生成模型 | qwen3:4b-instruct（ID 0edcdef34593，2.5 GB） |
+| 向量模型 | qwen3-embedding:0.6b（ID ac6da0dfba84，639 MB） |
+| Python 直接依賴 | langgraph 1.2.25、langchain-ollama 1.2.0、langchain-core 1.9.1、openpyxl 3.1.5、ollama 0.6.5、pydantic 2.14.4、pypdf 7.3.0、chromadb 1.5.9 |
 
-以上八項重現驗收均已通過。其中四組 Agent 代表案例直接使用新建置 Image 內的程式與測試資料，不使用 Volume Mount；自動化評估則使用全新 Clone 取得的程式、Ground Truth 與正式日誌重新計算統計結果。
+容器建置已確認所有 106 個套件版本一致、pip check 通過、必要檔案完整，Image 不含 PDF 及向量知識庫。基底與 Ollama Image 的 tag 仍可變動，模型 tag 亦可能更新；上述 ID 供實驗追溯，不能僅靠 tag 保證位元級一致或不同平台皆通過。
 
-本次驗證證明指定 GitHub 版本可在同一台 Windows 主機重新建置及執行，但尚未驗證其他作業系統，也未重新執行全部 24 次正式 LLM 比較實驗。
+本期末版限制與未完成事項：
 
+1. 只索引 Part 3、4；其他 Part 尚未導入和驗證。PDF 解析非完整圖表、OCR 或條文結構分析。
+2. RAG 有語意誤差、漏失與條件省略的風險；沒有證據便拒答，仍不能以拒答測試證明所有幻覺均被消除。
+3. Excel 工具規則的資料集範圍有限；不驗證需求技術適切性、ASIL 分級正確性、測試執行真實性或標準符合性。
+4. 查詢分解為已驗證的人工引導方式。自動分解實驗未達指定目標頁涵蓋門檻，因此不列為完成。
+5. RC1 已通過開發機容器實測，但本版尚待 GitHub 全新 Clone 重建驗收及其他作業系統獨立驗證。作業三的全新 Clone 證據不得代替期末版重現驗證。
 
-### 限制與期末方向
+## 8. 參考資料
 
-目前只支援自訂 Excel 結構及單一審查目標／工具呼叫，沒有正式 ISO 26262 條文、實際測試證據驗真、PDF、ASIL 分析、語義一致性或多對多需求矩陣。12 組資料及兩種批次目標較簡單，未進行大規模或多次隨機重跑。模型與部分相依套件未完全鎖版，尚未完成跨作業系統的獨立重現驗證。
+- [專案 GitHub](https://github.com/Lincoln951753/ISO26262_AI_Agent)
+- [作業三 README（歷史版本）](https://github.com/Lincoln951753/ISO26262_AI_Agent/blob/assignment-3/README.md)
+- [Podman 官方文件](https://docs.podman.io/)
+- [Ollama 官方文件](https://docs.ollama.com/)
+- [Qwen3 生成模型](https://ollama.com/library/qwen3)；[Qwen3 Embedding](https://ollama.com/library/qwen3-embedding)
+- [LangGraph 官方文件](https://docs.langchain.com/oss/python/langgraph/overview)
+- [Chroma 官方文件](https://docs.trychroma.com/)
+- [pypdf 官方文件](https://pypdf.readthedocs.io/)
+- [openpyxl 官方文件](https://openpyxl.readthedocs.io/)
+- ISO 26262-3:2018、ISO 26262-4:2018（依法取得並於授權範圍內本地使用）；[ISO 官方網站](https://www.iso.org/)
 
-期末依時間、合法資料來源及驗收需求，評估 PDF 解析、可引用的 RAG、審查報告輸出與更多 Agent 邊界測試。這些是規劃而非本次已實作功能。
-
-**結論：** 本次作業完成由單一工具到多工具選擇的改善，在本次測試集達成 12/12 任務驗收，原有工具回歸測試通過。新增能力以可追溯的工具結果及可重現日誌呈現，而非宣稱正式功能安全合規。
+測試數據以 2026-12-27 個人開發機實際 RC1 執行紀錄為依據。技術文件須與真實程式、測試證據及限制同步更新。

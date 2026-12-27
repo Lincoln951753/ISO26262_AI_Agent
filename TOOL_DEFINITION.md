@@ -1,24 +1,49 @@
-# Tool Definition — ISO 26262 Functional Safety Document Review AI Agent
+# Tool Definition — ISO 26262 功能安全文件審查 AI Agent
 
-**指定作業三：Multi-Tool Selection + State-based Decision**  
-**核心工具：** `traceability_check`（保留）、`evidence_check`（新增）  
-**對應版本：** 作業三開發版本；[作業二規格基準](https://github.com/Lincoln951753/ISO26262_AI_Agent/tree/assignment-2)
+**指定作業四暨期末專案｜RC1｜2026-12-27**
 
-> 專案自訂模擬 Excel 結構檢查，不判定 ISO 26262 符合性，不驗證實際測試是否執行。`status=success` 僅表示完成工具檢查。
+文件用途：定義 Agent 對外輸入、工具介面、結構化輸出、資料驗證、異常處理與驗收證據。作業三既有兩項 Excel 工具的規格及程式行為保留；作業四新增 ISO 標準檢索工具及來源約束生成分支。
 
-## 1. 作業三變更摘要與共用契約
+> 本系統提供結構化資料檢查及標準參考解說，不提供 ISO 26262 合規判定。工具成功、引用有效、審查結論正確，為三個不同層級的判斷。
 
-| 項目 | Before | After |
+## 1. 工具清單與共用契約
+
+| 名稱 | 適用任務 | 程式責任 | 版本 |
+| --- | --- | --- | --- |
+| `traceability_check` | SG、FSR、TSR 需求追溯性 | Python / openpyxl 規則檢查 | 作業二建立，作業三及四保留 |
+| `evidence_check` | TSR 驗證證據紀錄 | Python / openpyxl 規則檢查 | 作業三新增，作業四保留 |
+| `standard_lookup` | ISO 26262 參考知識查詢 | 本機 RAG 向量檢索，提供候選來源 | 作業四新增 |
+| `rag_answer` | 根據候選來源生成解說 | LangGraph 節點；並非第四個註冊工具 | 作業四新增 |
+
+### 1.1 使用者輸入
+
+| 環境變數 | 型態 / 預設 | 契約 |
 | --- | --- | --- |
-| 工具註冊 | `traceability_check` | `traceability_check` + `evidence_check` |
-| 使用者輸入 | `REVIEW_FILE` | `REVIEW_FILE` + `REVIEW_GOAL`（未指定時預設追溯檢查） |
-| Agent wrapper | `check_excel` | `check_excel`、`check_evidence`；共用 `_run_excel` |
-| Tool dispatch | 單工具 | `TOOLS[name].invoke(...)` |
-| 結果驗證 | 固定摘要 | `selected_tool` + `SUMMARY_KEYS` + `_valid_success()` |
+| `REVIEW_FILE` | 字串；預設 safety_requirements.xlsx | Excel 任務指定 test_data/ 內的 .xlsx 檔名；標準查詢請明確設為空字串 |
+| `REVIEW_GOAL` | 字串；預設「檢查 SG、FSR、TSR 的追溯關係。」 | 原始自然語言任務目標；RAG 查詢以此內容綁定 |
+| `REVIEW_SUB_QUERY_1`、`REVIEW_SUB_QUERY_2` | 選填字串；預設空 | 引導式查詢分解；須同時給出兩筆互異且非空的問題，或同時省略 |
+| `OLLAMA_BASE_URL` | 預設 http://ollama:11434 | 同一 Podman 網路中的本地模型服務 |
+| `OLLAMA_MODEL` | 預設 qwen3:4b-instruct | Tool Calling 與來源約束生成模型 |
+| `ISO_INDEX_DIR` | 索引掛載目錄；部署使用 /index | 僅 RAG 檢索分支需要已建置的知識庫 |
+| `ISO_KNOWLEDGE_DIR` | 授權 PDF 掛載目錄；建置預設 /knowledge | 僅知識庫離線建置需要 |
 
-Agent 只接受單次 Tool Call，工具名稱須已註冊，`file_path` 必須是與 `REVIEW_FILE` 完全相同的字串檔名；不依檔名或 TC 編號選擇工具。模型依任務目標與工具描述選擇，Python 實際執行 Excel 檢查。
+### 1.2 派送及結果語意
 
-兩工具均以 LangChain `@tool` 包裝，輸入 `{"file_path":"a3_tc06.xlsx"}`，回傳 JSON 字串；底層 Python 函式回傳 dict。Agent wrapper 限制 `.xlsx` 檔名（不可含路徑分隔符等非法輸入），底層共用 `traceability_check._resolve_input` 限制資料路徑在 `test_data/`。標題位於 Excel 第 1 列，資料從第 2 列起；空白列略過，保留實際列號。
+Agent 使用 LLM 依目標選擇註冊工具，不依測試編號或檔名硬編碼選擇。每項任務只允許一次有效工具呼叫，多個 Tool Call、未知工具、無效參數或函式例外均不能進入正常審查分支。
+
+Excel 工具以 LangChain `@tool` 包裝，接收 `file_path: str` 並回傳 JSON 字串；底層函式回傳 Python dict。Excel wrapper 限制單一 .xlsx 檔名，底層共用 `traceability_check._resolve_input` 保護 test_data/ 目錄邊界。以使用者指定的 REVIEW_FILE 驗證工具檔名，不得替換成其他檔案。
+
+RAG wrapper 接收查詢及選填 Part / 子查詢，回傳 JSON 字串。Excel 沒有使用知識庫時可獨立執行，無須安裝或啟用任何主機端 Python 環境。
+
+| 結果 | 意義 |
+| --- | --- |
+| Excel 的 status=success、Exit 0 | 工具檢查完成，可能仍有 Issue；不等於無缺失 |
+| RAG 的 status=success | 僅檢索完成，候選來源存在；尚未證明相關性或技術主張 |
+| RAG answered、引用驗證 PASS、Exit 0 | 完成來源標示的參考解說，仍待語意審查 |
+| RAG insufficient / error，或其他工具 error、Exit 1 | 未完成可靠任務；不產生合規判定 |
+| 評估器 Exit 2 | 已通過適用的自動化檢查，但仍有待人工審查或修正版案例 |
+
+
 
 ## 2. Tool A — `traceability_check`（既有工具，未修改）
 
@@ -109,7 +134,7 @@ Agent 只接受單次 Tool Call，工具名稱須已註冊，`file_path` 必須�
 
 `status=error` 表示**本次工具檢查無法完成**，不可依此產生追溯性完整或不完整的審查結論。
 
-## 3. Tool B — `evidence_check`（作業三新增）
+## 3. Tool B — `evidence_check`（作業三新增，作業四保留）
 
 | 欄位 | 規格 |
 | --- | --- |
@@ -144,7 +169,7 @@ Agent 只接受單次 Tool Call，工具名稱須已註冊，`file_path` 必須�
 
 ### 3.3 Issue 類型與驗證狀態
 
-| Issue Type | 意義 | 本次指定案例 |
+| Issue Type | 意義 | 對應原測試案例 |
 | --- | --- | --- |
 | `TSR_WITHOUT_EVIDENCE` | 唯一 TSR 無有效連結紀錄 | TC-06 |
 | `INVALID_TSR_REFERENCE` | Evidence 的 TSR_ID 空白或不存在 | TC-07（無效引用） |
@@ -172,44 +197,301 @@ TC-12 實際錯誤：
 {"status":"error","message":"Missing sheet: Evidence"}
 ```
 
-## 4. Error Handling 與 Agent Workflow
 
-| 防護層 | 處置 |
+## 4. Tool C — `standard_lookup`（作業四新增）
+
+### 4.1 介面及技術規格
+
+| 屬性 | 規格 |
 | --- | --- |
-| 檔案與 workbook | 非允許位置、副檔名、缺檔、缺工作表、缺欄位、重複必要表頭、無必要資料、解析錯誤：回傳 error |
-| Tool Call | 非單一呼叫、未知工具、file_path 非字串或不同於指定檔名：拒絕並回傳 Tool Error |
-| Observation | 必須是單一成功 Observation；summary/ issues 型態正確，issue_count 一致，必要計數為非負整數，Issue type 非空、requirement 為字串、row 為至少 2 的整數；Evidence sheet 須為 TSR 或 Evidence |
-| LLM 未呼叫 | 最多額外重試一次，仍無呼叫則 no_tool |
-| LLM 服務失敗 | 捕捉例外並走 error |
+| 實作 | `tools/standard_lookup.py` / `standard_lookup(...)` |
+| Agent Binding | `tools/rag_agent_adapter.py` / `@tool("standard_lookup")` / `lookup_standard(...)` |
+| 用途 | 查詢正式 ISO 26262 標準候選段落，而非檢查 Excel 或將段落直接判為合規依據 |
+| 輸入 | query（必要）、part（選填）、sub_queries（選填） |
+| 向量來源 | 本機授權的 ISO 26262:2018 Part 3、Part 4 PDF；221 chunks |
+| 文化與語言 | 使用繁體中文查詢；英文標準文件索引與繁中參考解說 |
+| Retrieval | qwen3-embedding:0.6b、1,024 維；ChromaDB、Cosine distance、最多五筆候選 |
+| Output | status、summary、sources、message；成功不等於語意充分 |
 
-```text
-REVIEW_FILE + REVIEW_GOAL
-  → agent_node (Qwen3 選一工具)
-  → tool_node (驗證參數與動態派送)
-  → Observation (JSON)
-  → decision_node (依 selected_tool 驗證)
-  → finalize / error
+### 4.2 Input Definition
+
+| 欄位 | 型別 | 必要性 | 說明 |
+| --- | --- | --- | --- |
+| `query` | string | 必要 | 原始 REVIEW_GOAL 非空字串；與 Agent 模型包裝文字或改寫查詢分開 |
+| `part` | integer / null | 選填 | 明確指定 ISO Part 時，限制來源到單一分冊；未指定則不加 Part 過濾 |
+| `sub_queries` | array of string / null | 選填 | 用於包含兩項查詢要求的檢索；兩筆聚焦子查詢 |
+
+**單查詢輸入範例：**
+
+```json
+{
+  "query": "危害分析與風險評估應如何考量嚴重度、暴露率及可控性？"
+}
 ```
 
-成功分支由 `finalize_node()` 依驗證結果組成文字；錯誤分支明確回報無法完成。Exit 0 表示成功檢查（可有 Issue）；Exit 1 表示檢查未完成。無法取得可靠結果不得宣稱合規。
+**人工引導式查詢分解輸入範例（TC-16）：**
 
-## 5. Testing & Evidence
+```json
+{
+  "query": "系統層級的技術安全需求應如何分配至系統元件，並建立技術安全概念？",
+  "sub_queries": [
+    "如何建立系統架構設計與技術安全概念，並確認系統架構滿足技術安全需求？",
+    "技術安全需求如何分配至系統架構設計元件，並決定由系統、硬體或軟體實作？"
+  ]
+}
+```
 
-| 類型 | 結果 | 證據 |
+### 4.3 Agent 參數綁定（Argument Binding）
+
+在 `agent.py` 的 `bind_standard_lookup_arguments()` 與 `tool_node()`執行。此層是程式驗證，不是要求 LLM 自行保證正確。
+
+| 條件 | 實際處置 |
+| --- | --- |
+| 模型產生的 query 含 Agent 包裝前後文 | 先檢查模型 query 是非空字串，再用原始 REVIEW_GOAL 覆寫實際查詢 |
+| 使用者明確指定 ISO 26262-3:2018、Part 3、第3部分或第三部分 | 以 NFKC 正規化與明確編號解析，綁定整數 3；不中途改寫原始問題 |
+| 模型將 Part 3 輸出為 "26262-3" | 不採用模型自行推測的 Part 值；由原始問題重新綁定 |
+| 使用者沒有明確指定 Part | 不加入 part；不採用模型無依據的篩選條件 |
+| 同時明確指定多個不同 Part | 拒絕單一 Part 篩選，要求分開查詢 |
+| 明確指定目前不支援或未索引的 Part | 保留原數字，交由檢索層 / manifest 驗證而拒絕不支援來源，不將其重映射為 Part 3 或 4 |
+| 使用者提供兩筆子查詢 | 兩筆非空且互異；以使用者輸入優先於模型產生的子查詢 |
+| 只有一筆子查詢或內容重複 | 回報輸入錯誤；不暗中替使用者補寫 |
+| 模型提出 sub_queries 而使用者未指定 | 允許送至工具的選填參數；未驗證可普遍達成自動查詢分解 |
+| 非預期參數、空查詢或工具例外 | 進入 error，不產生可靠審查結論 |
+
+TC-18 原始測試初次失敗的原因是 LLM 將 Part 編號表達為字串 "26262-3"，造成 Pydantic 型態錯誤。RC1 保留原始問題，修正程式綁定後成功以 Part 3 檢索，並拒絕捏造虛構專案的核准資訊。這項修正是提高參數可靠性，不是修改原始驗收題目。
+
+### 4.4 Retrieval 流程
+
+1. 使用外掛資料卷中的持久化索引與 manifest；實際知識範圍為 Part 3、Part 4。
+2. 由 Ollama Embedding 模型將查詢向量化；以 Cosine distance 取得候選片段。
+3. 若有明確 Part，依來源 metadata 篩選；未指定則在現有資料範圍檢索。
+4. 在引導式查詢分解模式，分別檢索兩筆子查詢，去除重複 Chunk ID，合併為最多五筆候選。
+5. 回傳候選內容及來源定位，供 Agent 驗證及後續生成。排名及 distance 不等於相關性、正確性或信心水準。
+
+知識庫由 `tools/build_knowledge_index.py` 在 Podman 內建置，PDF **只讀掛載**；解析、分塊、Embedding、持久化均在容器中完成。原始授權 PDF 與索引不屬於公開程式碼。部署與建置命令見 [README](README.md)。
+
+### 4.5 Output Definition
+
+| 欄位 | 型別 | 說明 |
 | --- | --- | --- |
-| Before / After 共同追溯任務 | 各 5/5 PASS | `logs/assignment3/before/`、`after/` |
-| 新增 Evidence 工具直接測試 | 7/7 符合預期（含缺工作表） | 本機直接呼叫測試；本次正式保留的 Agent 日誌另見下列 |
-| After 多工具端到端測試 | 12/12 PASS，工具選擇 12/12 | [after](logs/assignment3/after/) |
-| 原工具單元測試 | 17/17 PASS | [regression_test.txt](logs/assignment3/regression_test.txt) |
-| 自動化評估 | Before 5/12、After 12/12 | [evaluation_results.txt](logs/assignment3/evaluation_results.txt) |
+| `status` | string | success / error |
+| `summary.query` | string | 原始已綁定查詢 |
+| `summary.mode` | string | single_query / query_decomposition |
+| `summary.query_count` | integer | 單查詢 1；分解查詢 2 |
+| `summary.result_count` | integer | 有效成功為 1 至 5，與 sources 長度一致 |
+| `summary.part_filter` | integer / null | 明確指定的 Part，或沒有篩選 |
+| `sources` | array | 候選片段記錄；失敗可能為空集合 |
+| `message` | string | 檢索結果或錯誤說明 |
 
-上述結果依實際本機測試；新增工具其餘規則及 Agent 特殊邊界分支未逐一測試。評估程式比對 type、requirement、row 而非 sheet；工作表與最終文字由人工核對。原作業二測試及歷史規格可由 `assignment-2` 查閱。
+單一 source record：
 
-## 6. Limitations & Future Work
+| 欄位 | 型別 | 意義 |
+| --- | --- | --- |
+| `chunk_id` | string | 固定格式：ISO26262-2018-P03-PDF0027-C001 |
+| `source` | string | PDF 檔名，如 ISO-26262-3-2018.pdf |
+| `part` | integer | 來源分冊 |
+| `edition` | 年份值 | 2018；adapter 正規化比對字串 |
+| `pdf_page` | integer | PDF 實體頁序，自 1 起算；非必然等於印刷頁碼 |
+| `chunk_index` | integer | 頁內 Chunk 序號，自 1 起算 |
+| `distance` | number | Cosine distance；非機率 |
+| `retrieval_query` | string | 取得該候選的查詢 |
+| `text` | string | 容器內使用的授權文字片段；CLI 日誌省略 |
 
-- 目前為單一目標、單次工具選擇，不支援多工具串接、自主 Planning 或完整 ReAct。
-- Evidence 只表示表格紀錄，不代表測試真實性、有效性或覆蓋充分性；不提供合規認證。
-- 不含正式 ISO 26262 條文、RAG、PDF、ASIL、需求語義與多對多追溯分析。
-- 已完成 GitHub 全新 Clone 重現驗證（8/8 PASS），跨平台及更完整的 Agent 邊界測試仍待驗證。
+**實際 TC-15 Observation 的 summary 與第一筆來源節錄**（非完整回傳；其餘四筆來源及原文不列出）：
 
-參考：[README.md](README.md)、[agent.py](agent.py)、[traceability_check.py](tools/traceability_check.py)、[evidence_check.py](tools/evidence_check.py)、[Ground Truth](test_data/assignment3_ground_truth.json)、[evaluate.py](evaluate.py)。
+```json
+{
+  "status": "success",
+  "summary": {
+    "query": "危害分析與風險評估應如何考量嚴重度、暴露率及可控性？",
+    "mode": "single_query",
+    "query_count": 1,
+    "result_count": 5,
+    "part_filter": null
+  },
+  "sources": [
+    {
+      "chunk_id": "ISO26262-2018-P03-PDF0027-C001",
+      "source": "ISO-26262-3-2018.pdf",
+      "part": 3,
+      "edition": 2018,
+      "pdf_page": 27,
+      "chunk_index": 1,
+      "distance": 0.27332955598831177,
+      "retrieval_query": "危害分析與風險評估應如何考量嚴重度、暴露率及可控性？"
+    }
+  ],
+  "message": "Retrieved candidate passages. Relevance and ISO compliance are not established."
+}
+```
+
+**實際 TC-19 缺少索引錯誤：**
+
+```json
+{
+  "status": "error",
+  "summary": {},
+  "sources": [],
+  "message": "FileNotFoundError: [Errno 2] No such file or directory: '/__tc19_missing_index__/manifest.json'"
+}
+```
+
+### 4.6 檢索 Observation 驗證
+
+`rag_agent_adapter.valid_lookup_success()` 檢查：
+
+- summary / sources 型態、query 非空、來源數量 1 至 5 及 result_count 一致；
+- mode 與 query_count 合法且一致；
+- Part 篩選為 null 或 adapter 支援格式的 1 至 7 整數，且每筆來源符合已選篩選條件。**此格式驗證不等於知識庫已支援 Part 1 至 7；RC1 實際只索引 Part 3、4。**
+- 每筆來源的 part、edition、PDF 檔名、pdf_page、chunk_index、chunk_id 一致，頁序及分塊序號有效，Chunk ID 不重複；
+- distance 為有限實數，允許在理論 cosine distance 0 到 2 邊界有微小浮點誤差；
+- 每筆內部 text、retrieval_query 非空；單查詢模式 retrieval_query 須等於 query。
+
+只有已驗證的單一 success Observation 才能進到下一個生成節點。無效或缺失的 Observation 進入 error。上述驗證不會重讀 PDF 逐段判斷技術內容，也不能證明候選來源真正與問題相關。
+
+## 5. RAG 生成節點介面 — `rag_answer`
+
+`rag_answer` 是 LangGraph 內部節點，不是可直接任由 LLM 選擇的第四項工具。實作包含 `agent.py/rag_answer_node()` 與 `tools/rag_answer.py`。
+
+### 5.1 模型及資料流
+
+| 屬性 | RC1 設定 |
+| --- | --- |
+| 生成模型 | qwen3:4b-instruct（預設；與工具選擇共用同一 Ollama 服務） |
+| temperature | 0 |
+| keep_alive | 0 |
+| num_ctx / num_predict | 4096 / 768 |
+| Prompt 版本 | grounded-v4 |
+| Structured Output | LangChain ChatOllama.with_structured_output；json_schema；Pydantic DraftAnswer |
+| 模型輸入 | 原始 question 與候選 evidence 的短代號、授權段落文字 |
+| 最大要點 | 5；每點 1 至 500 字元，1 至 3 個來源代號 |
+
+模型只接收本次實際候選證據的短代號 S1 至 S5 及文字，不要求它自行創造完整 Chunk ID 或頁碼。程式用代號查回原始 metadata 再產生顯示內容。
+
+### 5.2 Structured Output Definition
+
+模型輸出 DraftAnswer（以下純為介面示意，不是標準條文或實測回答）：
+
+```json
+{
+  "answer_status": "answered",
+  "points": [
+    {
+      "statement": "根據證據所生成的參考解說",
+      "source_refs": ["S1"]
+    }
+  ]
+}
+```
+
+證據不足的輸出契約：
+
+```json
+{
+  "answer_status": "insufficient",
+  "points": []
+}
+```
+
+程式透過 `resolve_draft()` 將 source_refs 轉為經實際來源清單確認的 Chunk ID（GroundedAnswer 的 `source_ids`），再由 `validate_citations()` 核對。
+
+### 5.3 引用驗證與安全退回
+
+| 檢查 | 要求 |
+| --- | --- |
+| JSON Schema / Pydantic | 拒絕未知欄位、違反型態及數量限制的結果 |
+| answered | 至少一個非空要點，每點具有有效且不重複的來源 ID |
+| insufficient | 必須為空的 points，不得同時提供未支持的主張 |
+| Source aliases | 拒絕超出本次提供證據的代號 |
+| Chunk ID | 必須存在於本次真實候選來源清單 |
+| 最終輸出 | 由程式依 sources metadata 顯示 Part、PDF 頁序、Chunk ID；加入人工確認及不可判定合規的聲明 |
+
+模型輸出解析失敗、引用不合法或答案生成錯誤一律走 error，證據不足也不進入 finalize。生成階段的例外訊息只回報型別，不輸出原始 Prompt、模型原始回應或授權段落。
+
+提示詞要求保留條件、例外、適用主體及術語，區分規範性要求與例示。此做法降低無根據生成風險，但不是可證明的語意驗證機制。RC1 TC-15、TC-16 仍為 REVIEW_REQUIRED。
+
+## 6. State-based Decision、Error Handling 與日誌
+
+```mermaid
+flowchart TD
+    A["agent：LLM 選一註冊工具"] --> B{"是否取得工具呼叫？"}
+    B -->|可重試| R["retry"]
+    R --> A
+    B -->|有效呼叫| T["tools：綁定參數並實際執行"]
+    B -->|服務錯誤| E["error"]
+    B -->|重試後仍無呼叫| N["no_tool"]
+    T --> D["decision：核對 Observation"]
+    D -->|合法 Excel success| F["finalize"]
+    D -->|合法 standard_lookup success| G["rag_answer"]
+    D -->|error 或格式不合法| E
+    G -->|answered 且引用通過| F
+    G -->|insufficient 或 error| E
+    F --> S["Exit 0"]
+    E --> X["Exit 1"]
+    N --> X
+```
+
+| 防護層 | 失敗條件與處理 |
+| --- | --- |
+| Excel 檔案與 workbook | 非允許位置、副檔名、缺檔、缺工作表、缺欄位、重複必要表頭、無必要資料或解析錯誤：error |
+| Tool Call | 多次呼叫、未知工具、非 dict 參數、檔名不一致或 RAG 參數無效：error |
+| Excel Observation | 單一 success、必要 summary / issues 結構、非負整數計數、issue_count 一致、有效 type、requirement 字串、row 至少 2；Evidence sheet 為 TSR 或 Evidence |
+| RAG Observation | 檢索結果 metadata、來源清單與摘要驗證；不合規格：error |
+| RAG 生成 | 不足、解析錯誤、未知來源或模型例外：error；不輸出未驗證的主張 |
+| LLM 未呼叫工具 | 最多額外重試一次（最多兩次工具選擇模型呼叫）；仍無呼叫走 no_tool |
+| LLM 服務失敗 | 捕捉例外並明確回報 error |
+
+正常 Excel 分支由 Python 程式組成審查摘要；正常 RAG 分支回傳生成節點已驗證引用的參考解說。兩者一律保留系統使用限制。
+
+日誌中可看到 User Input、Agent Decision、Tool Call、Bound Tool Arguments（RAG）、Observation、RAG Generation（RAG）、Final Answer 及外部執行指令記錄的 Exit Code / Elapsed Seconds。`lookup_observation_for_log()` 移除來源 record 的 text 欄位；內部生成仍讀取來源文字。完整 RAG 日誌可能含標準衍生資訊，故仍採本機保管，不公開提交。
+
+## 7. Testing & Evidence
+
+### 7.1 已實測成果（RC1，2026-12-27）
+
+| 驗證項目 | 案例或方法 | 實際結果 |
+| --- | --- | --- |
+| 原追溯工具單元測試 | test_tool.py | 17/17 PASS |
+| RAG 參數綁定檢查 | 13 個項目 | 13/13 PASS |
+| 引用與證據不足規則 | 3 個項目 | 3/3 PASS |
+| 原作業三 Excel 回歸 | TC-01～12 | 12/12 PASS |
+| 欄位順序變動 | TC-13：FSR-002，Excel 第 3 列 | PASS |
+| 額外非必要欄位 | TC-14：TSR-002，Excel 第 3 列 | PASS |
+| HARA 參考解說 | TC-15 | 引用自動檢查通過；REVIEW_REQUIRED |
+| 系統層級安全概念 | TC-16，引導式查詢分解 | 引用自動檢查通過；REVIEW_REQUIRED |
+| 查詢分解比較 | TC-17：Part 4 PDF 第 17、19 頁 | PASS；目標頁涵蓋 0/2 → 2/2 |
+| 指定 Part 3 且沒有證據 | TC-18，原始問題重跑 | PASS；part_filter=3、insufficient、Exit 1 |
+| 知識庫不存在 | TC-19 | PASS；缺 manifest.json，Exit 1 |
+| 模型服務不可用 | TC-20 | PASS；Connection refused，Exit 1 |
+
+RC1 Excel 測試 14/14、工具選擇 14/14、預期錯誤 2/2；對 12 個預期成功 Excel 案例核對缺失集合得 TP=10、FP=0、FN=0，Precision、Recall、F1 皆為 100%（限該測試資料集）。
+
+完整正式驗收包含 **19 個端到端案例及 1 個獨立檢索實驗**：18 PASS、0 PASS_REVISED、2 REVIEW_REQUIRED、0 FAIL，原始案例嚴格通過率為 90%。評估器 Exit Code 2 保留人工語意審查狀態。
+
+### 7.2 測試證據與資料範圍
+
+- 原作業三歷史證據：[原評估結果](https://github.com/Lincoln951753/ISO26262_AI_Agent/blob/assignment-3/logs/assignment3/evaluation_results.txt)、[原 Ground Truth](https://github.com/Lincoln951753/ISO26262_AI_Agent/blob/assignment-3/test_data/assignment3_ground_truth.json)。
+- 作業四不修改原 Ground Truth 或作業三評估程式；新增 `evaluate_assignment4.py` 讀取記錄的真實結果。
+- RC1 評估摘要、本機日誌名稱、Podman 執行命令、實測時間與環境記載於 [README](README.md)。
+- Excel 評估集合使用 type、requirement、row；工作表與最終文字不能從 F1 指標推得全部正確。
+- RAG 測試核對資料來源、流程、引用有效性和拒答表現，不據此計算語意準確率。案例數有限，亦未逐一測試所有程式邊界與 Issue 類型。
+- TC-15 暴露率與危險事件頻率的用詞、TC-16 ASIL 繼承的適用條件及架構迭代敘述尚有語意缺失，未標記人工審查通過。
+
+## 8. Limitations & Future Work
+
+1. 單一目標選擇一工具，不支援 Excel 兩工具或 Excel+RAG 的自主串接、完整 ReAct 或無限循環 Planning。
+2. RAG 只索引 Part 3、4。其他 Part、OCR、複雜圖表、條文結構化擷取與完整標準覆蓋尚未完成驗證。
+3. 引導式查詢分解已於指定問題驗證；自動化分解仍未達目標頁涵蓋門檻，不列為已完成能力。
+4. 來源識別碼及格式驗證不能證明語意蘊涵、證據充分性、工程需求適切性、ASIL 評估或 ISO 26262 符合性。不得以 LLM 回答取代功能安全工程師。
+5. Excel 工具只處理專案自訂欄位與單一上層引用，未支援任意資料結構、多對多追溯或證明實際測試執行。
+6. RC1 已在開發機 Podman 內實測；作業四乾淨 Clone 重建及獨立 Linux / macOS 驗證尚未完成。作業三的重現結果僅適用歷史版本。
+7. 正式標準原文、向量知識庫與完整 RAG 日誌不納入公開 GitHub。使用者具備合法授權及適當使用範圍才可自行重建知識庫。
+
+## 9. 參考資料與版本依據
+
+- [作業二 Git 標籤](https://github.com/Lincoln951753/ISO26262_AI_Agent/tree/assignment-2)
+- [作業三正式工具規格](https://github.com/Lincoln951753/ISO26262_AI_Agent/blob/assignment-3/TOOL_DEFINITION.md)
+- [本專案 README](README.md)
+- [Agent](agent.py)；[Traceability](tools/traceability_check.py)；[Evidence](tools/evidence_check.py)；[Standard Lookup](tools/standard_lookup.py)；[RAG adapter](tools/rag_agent_adapter.py)；[RAG 生成](tools/rag_answer.py)；[作業四評估器](evaluate_assignment4.py)
+- [LangGraph 官方文件](https://docs.langchain.com/oss/python/langgraph/overview)、[Pydantic 官方文件](https://docs.pydantic.dev/)、[Chroma 官方文件](https://docs.trychroma.com/)、[Ollama 官方文件](https://docs.ollama.com/)、[openpyxl 官方文件](https://openpyxl.readthedocs.io/)
+- ISO 26262-3:2018、ISO 26262-4:2018（本機取得授權的標準文件）：[ISO 官方網站](https://www.iso.org/)。

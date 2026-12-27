@@ -1,0 +1,32 @@
+# Git repository and local experimental evidence
+.git/
+logs/
+
+# Licensed documents and local knowledge databases
+ISO26262_Knowledge/
+ISO26262_Index/
+knowledge/
+index/
+chroma_db/
+*.pdf
+**/*.pdf
+chroma.sqlite3*
+**/chroma.sqlite3*
+
+# Python caches and local environments
+__pycache__/
+**/__pycache__/
+*.pyc
+**/*.pyc
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Local configuration and secrets
+.env
+.env.*
+**/.env
+**/.env.*
+.vscode/
+.idea/
