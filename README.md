@@ -128,7 +128,7 @@ ISO26262_AI_Agent/
 
 ## 4. 安裝與執行：Windows PowerShell + Podman
 
-以下指令假設已安裝並啟動 Podman，且有權使用 Ollama 模型及 ISO 文件。已在開發機實測 RC1 Image；新的乾淨 Clone 和其他作業系統尚待獨立確認。所有 Python 操作由容器執行，不需在 Windows 安裝 Python 套件。
+以下指令假設已安裝並啟動 Podman，且有權使用 Ollama 模型及 ISO 文件。已在開發機實測 RC1 Image；已完成同主機 GitHub 全新 Clone 重現驗證；其他作業系統尚待獨立確認。所有 Python 操作由容器執行，不需在 Windows 安裝 Python 套件。
 
 ### 4.1 取得程式與啟動 Podman
 
@@ -371,6 +371,18 @@ Write-Host "Evaluator Exit Code: $LASTEXITCODE"
 
 評估程式 Exit 2 代表仍有待人工審查或修正版案例，不是容器執行失敗。Exit 1 代表測試失敗或日誌檢查未完成；Exit 0 代表全部原始案例通過評估。RC1 正式結果為 Exit 2。
 
+
+### 6.4 GitHub 全新 Clone 重現驗證（2026-12-27）
+
+- 驗證來源：Commit 9200c425c3c9b85ac1fc9c4ac06ec9d26d436d36。
+- 無快取重新建置 Image：assignment4-repro，ID 682358086f837196f13a9b077203c350fe2a645f2e3c08b954a6f155e097a134。
+- 原始單元測試：17/17 PASS。
+- TC-02、TC-06：工具選擇及預期缺失均成功重現。
+- 授權 PDF 知識庫重新建置：221/221 chunks，Chunk ID 與來源 Metadata 驗證 PASS，耗時 226.50 秒。
+- TC-15、TC-16：成功生成附帶有效引用的參考解說，仍需人工語意審查。
+- TC-18：正確綁定 Part 3，證據不足拒答，Exit Code 1。
+- 本次為同一 Windows/WSL Podman 主機的乾淨 Clone 代表性驗證，不代表已完成所有案例重測或獨立跨平台實測。
+
 ## 7. 實驗環境與限制
 
 | 項目 | RC1 實測環境 |
@@ -394,7 +406,7 @@ Write-Host "Evaluator Exit Code: $LASTEXITCODE"
 2. RAG 有語意誤差、漏失與條件省略的風險；沒有證據便拒答，仍不能以拒答測試證明所有幻覺均被消除。
 3. Excel 工具規則的資料集範圍有限；不驗證需求技術適切性、ASIL 分級正確性、測試執行真實性或標準符合性。
 4. 查詢分解為已驗證的人工引導方式。自動分解實驗未達指定目標頁涵蓋門檻，因此不列為完成。
-5. RC1 已通過開發機容器實測，但本版尚待 GitHub 全新 Clone 重建驗收及其他作業系統獨立驗證。作業三的全新 Clone 證據不得代替期末版重現驗證。
+5. RC1 已通過開發機容器實測，但本版已完成 GitHub 全新 Clone 代表性重現驗證；其他作業系統獨立驗證尚未完成。作業三的全新 Clone 證據不得代替期末版重現驗證。
 
 ## 8. 參考資料
 
