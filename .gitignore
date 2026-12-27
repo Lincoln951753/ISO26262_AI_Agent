@@ -29,3 +29,22 @@ Thumbs.db
 # Temporary files
 *.tmp
 *.bak
+# Assignment 4 local-only inputs and evidence
+
+# Licensed ISO documents
+/ISO26262_Knowledge/
+/knowledge/
+ISO-26262-*.pdf
+
+# Local vector database
+/ISO26262_Index/
+/index/
+/chroma_db/
+chroma.sqlite3*
+
+# Local experimental logs
+/logs/assignment4/
+
+# Preserve untracked Assignment 3 raw records locally
+/logs/assignment3/before_raw/
+/logs/assignment3/before_utf8_probe.txt

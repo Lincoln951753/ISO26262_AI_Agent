@@ -1,16 +1,15 @@
-"""ISO 26262 structural document review Agent (Assignment 3 Multi-Tool Selection).
+"""ISO 26262 document review Agent (Assignment 4: standard retrieval).
 
 Architecture: LLM Tool Calling -> Python Tool -> Observation -> state-based
-Decision -> deterministic final result or error. The tools check project-defined Excel records, not ISO 26262 compliance.
-
-Compatible with the existing Containerfile, requirements.txt and
-`tools/traceability_check.py`.
+Decision -> deterministic Excel result or evidence-constrained RAG draft -> final result or error.
+The tools provide review assistance, not an ISO 26262 compliance decision.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +20,12 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 
 from tools.traceability_check import traceability_check as run_check
 from tools.evidence_check import evidence_check as run_evidence
+from tools.rag_agent_adapter import (
+    lookup_standard,
+    valid_lookup_success,
+    render_lookup_sources,
+    lookup_observation_for_log,
+)
 
 
 # The container mounts/copies its project into /app; resolve relative to this
@@ -35,11 +40,15 @@ class ReviewState(MessagesState):
     """LangGraph state; `messages` uses the built-in append reducer."""
 
     requested_file: str
+    review_goal: str
     llm_attempts: int
     llm_error: str
     tool_decision: dict[str, Any]
     verified_result: dict[str, Any]
     selected_tool: str
+    bound_tool_arguments: dict[str, Any]
+    rag_generation: dict[str, Any]
+    rag_answer_text: str
 
 
 def _run_excel(file_path: str, checker) -> str:
@@ -85,7 +94,11 @@ def check_evidence(file_path: str) -> str:
     return _run_excel(file_path, run_evidence)
 
 
-TOOLS = {"traceability_check": check_excel, "evidence_check": check_evidence}
+TOOLS = {
+    "traceability_check": check_excel,
+    "evidence_check": check_evidence,
+    "standard_lookup": lookup_standard,
+}
 SUMMARY_KEYS = {
     "traceability_check": ("SG_count", "FSR_count", "TSR_count", "issue_count"),
     "evidence_check": ("TSR_count", "Evidence_count", "issue_count"),
@@ -95,9 +108,12 @@ SYSTEM_PROMPT = """You are a functional safety document review assistant.
 Choose exactly ONE tool according to the user's review goal, not the filename.
 - traceability_check: SG/FSR/TSR hierarchy, duplicate requirement IDs, invalid parent links, missing child requirements.
 - evidence_check: TSR verification evidence, evidence references to TSR, test case IDs, missing test results, FAIL test records.
-If the task concerns verification evidence, select evidence_check even when TSR or references are mentioned.
-Use exactly the supplied .xlsx filename. Do not invent IDs, rows, results or ISO clauses.
-Only project-defined spreadsheet records are checked; no ISO 26262 compliance determination.
+- standard_lookup: questions about ISO 26262 principles, requirements, concepts or standard source passages, rather than checking Excel records.
+If the task concerns checking spreadsheet verification evidence, select evidence_check even when TSR or references are mentioned.
+Use exactly the supplied .xlsx filename for Excel tools. Do not invent filenames, IDs, rows, results or ISO clauses.
+For standard_lookup copy the review goal into query; the program binds the actual query to the original REVIEW_GOAL. Omit part unless the user explicitly requests a particular ISO part.
+For a compound standard question, you may provide exactly two distinct focused sub_queries derived from the goal; otherwise omit sub_queries.
+Standard lookup retrieves candidate passages. Excel tools check project-defined spreadsheet records. Neither determines ISO 26262 compliance.
 The program validates the tool observation and generates the final answer.
 """
 
@@ -107,6 +123,7 @@ model = ChatOllama(
     model=MODEL_NAME,
     base_url=OLLAMA_BASE_URL,
     temperature=0,
+    keep_alive=0,  # Release the chat model before embedding retrieval.
 )
 model_with_tools = model.bind_tools(list(TOOLS.values()))
 
@@ -142,10 +159,15 @@ def route_after_agent(state: ReviewState) -> str:
 
 def retry_node(state: ReviewState) -> dict[str, Any]:
     """Give the LLM one more opportunity without an infinite loop."""
+    if not state.get("requested_file"):
+        return {"messages": [HumanMessage(content=(
+            "你尚未呼叫工具。請依原始審查目標呼叫適當的標準知識檢索工具，"
+            "query 必須逐字複製原始審查目標，不要先提供結果。"
+        ))]}
     return {
         "messages": [HumanMessage(content=(
             "你尚未呼叫工具。請依原始審查目標選擇一個適當工具，"
-            f"請現在使用工具檢查 {state['requested_file']}，不要先提供結果。"
+            f"若需審查 Excel，請使用檔案 {state['requested_file']}，不要先提供結果。"
         ))]
     }
 
@@ -158,6 +180,7 @@ def tool_node(state: ReviewState) -> dict[str, Any]:
     """Execute only the requested Tool, and never silently change its filename."""
     calls = getattr(state["messages"][-1], "tool_calls", None) or []
     replies: list[ToolMessage] = []
+    bound_tool_arguments: dict[str, Any] = {}
     multiple = len(calls) != 1
     if not calls:
         return {"messages": [ToolMessage(
@@ -174,7 +197,23 @@ def tool_node(state: ReviewState) -> dict[str, Any]:
                 result = _tool_error("Exactly one Tool Call is required")
             elif not isinstance(name, str) or name not in TOOLS:
                 result = _tool_error(f"Unknown tool: {name}")
-            elif not isinstance(args, dict) or not isinstance(args.get("file_path"), str):
+            elif not isinstance(args, dict):
+                result = _tool_error("Tool arguments must be an object")
+            elif name == "standard_lookup":
+                if set(args) - {"query", "part", "sub_queries"}:
+                    result = _tool_error("Unexpected standard_lookup argument")
+                elif not isinstance(args.get("query"), str) or not args["query"].strip():
+                    result = _tool_error("Tool query must be a non-empty string")
+                elif (not isinstance(state.get("review_goal"), str) or
+                      not state["review_goal"].strip()):
+                    result = _tool_error("Original REVIEW_GOAL is missing or empty")
+                else:
+                    # The model selects the tool and optional sub-queries.
+                    # The original user goal is authoritative; never search
+                    # using a copied wrapper prompt or a model-altered query.
+                    bound_tool_arguments = {**args, "query": state["review_goal"]}
+                    result = TOOLS[name].invoke(bound_tool_arguments)
+            elif not isinstance(args.get("file_path"), str):
                 result = _tool_error("Tool argument file_path must be a string")
             elif args["file_path"] != state["requested_file"]:
                 result = _tool_error(
@@ -186,7 +225,11 @@ def tool_node(state: ReviewState) -> dict[str, Any]:
         except Exception as exc:
             result = _tool_error(f"Tool invocation error ({type(exc).__name__}): {exc}")
         replies.append(ToolMessage(content=result, tool_call_id=call_id))
-    return {"messages": replies, "selected_tool": calls[0].get("name", "") if len(calls) == 1 else ""}
+    return {
+        "messages": replies,
+        "selected_tool": calls[0].get("name", "") if len(calls) == 1 else "",
+        "bound_tool_arguments": bound_tool_arguments,
+    }
 
 
 def latest_tool_observations(state: ReviewState) -> list[dict[str, Any]]:
@@ -207,6 +250,8 @@ def latest_tool_observations(state: ReviewState) -> list[dict[str, Any]]:
 
 def _valid_success(value: dict[str, Any], selected_tool: str) -> bool:
     """Fail closed on malformed or inconsistent success observations."""
+    if selected_tool == "standard_lookup":
+        return valid_lookup_success(value)
     if selected_tool not in SUMMARY_KEYS:
         return False
     summary, issues = value.get("summary"), value.get("issues")
@@ -239,12 +284,17 @@ def decision_node(state: ReviewState) -> dict[str, Any]:
     observations = latest_tool_observations(state)
     if len(observations) == 1 and observations[0].get("status") == "success" \
             and _valid_success(observations[0], state.get("selected_tool", "")):
+        is_rag = state.get("selected_tool") == "standard_lookup"
         return {
             "verified_result": observations[0],
             "tool_decision": {
                 "status": "success",
-                "next_node": "finalize",
-                "reason": "Valid Tool Observation; produce an evidence-based final result.",
+                "next_node": "rag_answer" if is_rag else "finalize",
+                "reason": (
+                    "Valid retrieval observation; generate a source-constrained reference answer."
+                    if is_rag else
+                    "Valid Tool Observation; produce an evidence-based final result."
+                ),
             },
         }
 
@@ -271,12 +321,74 @@ def route_after_decision(state: ReviewState) -> str:
     return str(state["tool_decision"]["next_node"])
 
 
+def rag_answer_node(state: ReviewState) -> dict[str, Any]:
+    """Generate a review draft only after a validated retrieval observation."""
+    started = time.perf_counter()
+    generation: dict[str, Any] = {
+        "status": "error",
+        "next_node": "error",
+        "citation_id_validation": "not_applicable",
+    }
+    diagnostics: dict[str, Any] = {}
+
+    try:
+        from tools.rag_answer import (
+            PROMPT_VERSION,
+            generate_grounded_answer,
+            render_grounded_answer,
+        )
+
+        result = state["verified_result"]
+        if state.get("selected_tool") != "standard_lookup" or not valid_lookup_success(result):
+            raise ValueError("Invalid retrieval observation")
+
+        generation["prompt_version"] = PROMPT_VERSION
+        query = result["summary"]["query"]
+        sources = result["sources"]
+        answer = generate_grounded_answer(query, sources, diagnostics)
+
+        if answer.answer_status == "insufficient":
+            generation["status"] = "insufficient"
+            generation["reason"] = "The model reported insufficient evidence for a supported answer."
+        else:
+            text = render_grounded_answer(answer, sources)
+            generation.update({
+                "status": "answered",
+                "next_node": "finalize",
+                "citation_id_validation": "PASS",
+                "manual_semantic_review": "PENDING",
+                "reason": "Citation IDs verified; technical content requires human review.",
+                "generation_seconds": round(time.perf_counter() - started, 3),
+                "diagnostics": diagnostics,
+            })
+            return {"rag_generation": generation, "rag_answer_text": text}
+
+    except Exception as exc:
+        # Do not print raw prompt, model response, or licensed evidence on failure.
+        generation["reason"] = f"RAG answer generation failed ({type(exc).__name__})."
+
+    generation["generation_seconds"] = round(time.perf_counter() - started, 3)
+    generation["diagnostics"] = diagnostics
+    return {"rag_generation": generation, "rag_answer_text": ""}
+
+
+def route_after_rag_answer(state: ReviewState) -> str:
+    generation = state.get("rag_generation", {})
+    if generation.get("status") == "answered" and state.get("rag_answer_text"):
+        return "finalize"
+    return "error"
+
+
 def finalize_node(state: ReviewState) -> dict[str, Any]:
-    """Only report facts actually returned by a successful Python Tool."""
+    """Render validated Excel facts or the explicitly unverified RAG reference draft."""
     result = state["verified_result"]
+    selected = state["selected_tool"]
+    if selected == "standard_lookup":
+        if route_after_rag_answer(state) != "finalize":
+            raise ValueError("RAG answer is not ready")
+        return {"messages": [AIMessage(content=state["rag_answer_text"])]}
     summary = result["summary"]
     issues = result["issues"]
-    selected = state["selected_tool"]
     if selected == "evidence_check":
         lines = ["TSR 驗證證據紀錄檢查已完成（工具執行成功）。",
                  f"TSR：{summary['TSR_count']} 筆；Evidence：{summary['Evidence_count']} 筆。"]
@@ -295,6 +407,11 @@ def finalize_node(state: ReviewState) -> dict[str, Any]:
 
 
 def no_tool_node(state: ReviewState) -> dict[str, Any]:
+    if not state.get("requested_file"):
+        return {"messages": [AIMessage(content=(
+            "本次標準知識檢索無法完成：LLM 未呼叫適當工具，"
+            "沒有可靠來源，不能判定 ISO 26262 符合性。"
+        ))]}
     return {"messages": [AIMessage(content=(
         "本次文件審查無法完成：LLM 經有限次嘗試後仍未呼叫 "
         "適當工具，沒有取得任何 Excel 檢查結果。\n"
@@ -304,6 +421,16 @@ def no_tool_node(state: ReviewState) -> dict[str, Any]:
 
 def error_node(state: ReviewState) -> dict[str, Any]:
     """Program-generated error answer, not another LLM hallucination."""
+    generation = state.get("rag_generation", {})
+    if generation:
+        result = state.get("verified_result", {})
+        sources = render_lookup_sources(result) if valid_lookup_success(result) else ""
+        return {"messages": [AIMessage(content=(
+            "本次標準知識檢索未能生成可接受的技術解說。\n"
+            f"原因：{generation.get('reason', 'Unknown generation error')}\n"
+            "不能以本次結果判定 ISO 26262 符合性。\n"
+            + sources
+        ))]}
     reason = state.get("llm_error") or state.get("tool_decision", {}).get(
         "reason", "Unknown Agent error"
     )
@@ -321,6 +448,7 @@ builder.add_node("agent", agent_node)
 builder.add_node("retry", retry_node)
 builder.add_node("tools", tool_node)
 builder.add_node("decision", decision_node)
+builder.add_node("rag_answer", rag_answer_node)
 builder.add_node("finalize", finalize_node)
 builder.add_node("no_tool", no_tool_node)
 builder.add_node("error", error_node)
@@ -335,6 +463,10 @@ builder.add_edge("retry", "agent")
 builder.add_edge("tools", "decision")
 builder.add_conditional_edges(
     "decision", route_after_decision,
+    {"finalize": "finalize", "rag_answer": "rag_answer", "error": "error"},
+)
+builder.add_conditional_edges(
+    "rag_answer", route_after_rag_answer,
     {"finalize": "finalize", "error": "error"},
 )
 for terminal_node in ("finalize", "no_tool", "error"):
@@ -346,13 +478,17 @@ graph = builder.compile()
 def main() -> None:
     file_name = os.getenv("REVIEW_FILE", "safety_requirements.xlsx")
     goal = os.getenv("REVIEW_GOAL", "檢查 SG、FSR、TSR 的追溯關係。")
-    question = f"檔案：{file_name}。審查目標：{goal} 請列出問題與 Excel 列號；若無法完成請回報錯誤。"
+    if file_name:
+        question = f"檔案：{file_name}。審查目標：{goal} 請列出問題與 Excel 列號；若無法完成請回報錯誤。"
+    else:
+        question = f"審查目標：{goal} 請檢索相關 ISO 26262 文件來源；若無法完成請回報錯誤。"
     print("=== User Input ===", flush=True)
     print(question, flush=True)
 
     initial_state = {
         "messages": [HumanMessage(content=question)],
         "requested_file": file_name,
+        "review_goal": goal,
         "llm_attempts": 0,
         "llm_error": "",
         "selected_tool": "",
@@ -383,15 +519,34 @@ def main() -> None:
                         print("\n=== Agent Decision (LLM Service Failure) ===")
                         print("Decision: error", flush=True)
                 elif node == "tools":
+                    if update.get("bound_tool_arguments"):
+                        print("\n=== Bound Tool Arguments ===")
+                        print("Query Source: REVIEW_GOAL")
+                        print("Arguments:", update["bound_tool_arguments"], flush=True)
                     for message in update.get("messages", []):
                         print("\n=== Observation ===")
-                        print(message.content, flush=True)
+                        content = message.content
+                        if update.get("selected_tool") == "standard_lookup":
+                            content = lookup_observation_for_log(content)
+                        print(content, flush=True)
                 elif node == "decision":
                     decision = update["tool_decision"]
                     print("\n=== Agent Decision (after Observation) ===")
                     print("Observation Status:", decision["status"])
                     print("Next Node:", decision["next_node"])
                     print("Reason:", decision["reason"], flush=True)
+                elif node == "rag_answer":
+                    generation = update["rag_generation"]
+                    print("\n=== RAG Generation ===")
+                    print("Answer Status:", generation["status"])
+                    print("Prompt Version:", generation.get("prompt_version", "unknown"))
+                    print("Generation seconds:", generation["generation_seconds"])
+                    print("Citation ID validation:", generation["citation_id_validation"])
+                    print("Generation diagnostics:", generation.get("diagnostics", {}))
+                    if generation["status"] == "answered":
+                        print("Manual semantic review: PENDING")
+                    print("Next Node:", generation["next_node"])
+                    print("Reason:", generation.get("reason", ""), flush=True)
                 elif node in ("finalize", "error", "no_tool"):
                     terminal_node_seen = node
                     for message in update.get("messages", []):
